@@ -34,6 +34,12 @@ set(BIN_CBOM_CORE_SOURCES
   src/parsers/pe_parser.cpp
   src/parsers/macho_parser.cpp
   src/parsers/binary_parser.cpp
+  src/scanners/symbol_scanner.cpp
+  src/scanners/oid_scanner.cpp
+  src/scanners/constant_scanner.cpp
+  src/scanners/cert_scanner.cpp
+  src/scanners/protocol_scanner.cpp
+  src/scanners/binary_scanner.cpp
 )
 
 add_library(bin_cbom_lib STATIC ${BIN_CBOM_CORE_SOURCES})
@@ -89,6 +95,7 @@ if(BIN_CBOM_BUILD_TESTS)
     tests/test_main.cpp
     tests/test_core.cpp
     tests/test_parsers.cpp
+    tests/test_scanners.cpp
   )
 
   target_link_libraries(bin_cbom_tests
