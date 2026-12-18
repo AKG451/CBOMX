@@ -1,0 +1,27 @@
+# Build directories
+build/
+build-*/
+cmake-build-*/
+out/
+
+# Compiled binaries & libraries
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.exe
+*.dll
+
+# IDE & Editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Generated test artifacts & temporary output
+tests/fixtures/generated/
+*.cbom.json
+Testing/
