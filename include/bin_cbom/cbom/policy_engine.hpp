@@ -1,0 +1,56 @@
+#pragma once
+
+#include "bin_cbom/cbom/cbom_builder.hpp"
+
+#include <nlohmann/json.hpp>
+#include <string>
+#include <vector>
+
+namespace bin_cbom {
+
+enum class PolicyProfile {
+  None = 0,
+  Eo14412,
+  RbiQSafe,
+  All
+};
+
+enum class PolicySeverity {
+  Info = 0,
+  Warning,
+  Error
+};
+
+struct PolicyViolation {
+  std::string rule_id;       // e.g., "EO14412-PQC-001", "RBI-QSAFE-002", "NIST-DEP-001"
+  PolicySeverity severity = PolicySeverity::Warning;
+  std::string asset_name;
+  std::string asset_ref;
+  std::string message;
+  std::string remediation;
+};
+
+struct PolicyReport {
+  PolicyProfile profile = PolicyProfile::All;
+  size_t total_crypto_assets = 0;
+  size_t quantum_safe_assets = 0;
+  size_t quantum_vulnerable_assets = 0;
+  size_t deprecated_broken_assets = 0;
+  bool pqc_algorithms_present = false;
+  std::vector<PolicyViolation> violations;
+
+  bool has_broken() const noexcept { return deprecated_broken_assets > 0; }
+  bool has_quantum_vulnerable() const noexcept { return quantum_vulnerable_assets > 0; }
+};
+
+class PolicyEngine {
+ public:
+  static PolicyReport evaluate(const CbomDocument& doc, PolicyProfile profile = PolicyProfile::All);
+  static PolicyReport evaluate_json(const nlohmann::json& cbom_json,
+                                    PolicyProfile profile = PolicyProfile::All);
+
+  static std::string format_summary(const CbomDocument& doc, const PolicyReport& policy);
+  static nlohmann::json to_json(const PolicyReport& policy);
+};
+
+}  // namespace bin_cbom

@@ -44,6 +44,9 @@ set(BIN_CBOM_CORE_SOURCES
   src/containers/archive_reader.cpp
   src/containers/docker_scanner.cpp
   src/containers/firmware_scanner.cpp
+  src/cbom/cbom_builder.cpp
+  src/cbom/cyclonedx_writer.cpp
+  src/cbom/policy_engine.cpp
 )
 
 add_library(bin_cbom_lib STATIC ${BIN_CBOM_CORE_SOURCES})
@@ -91,6 +94,16 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   endif()
 endif()
 
+add_executable(bin-cbom src/cli/main.cpp)
+target_link_libraries(bin-cbom PRIVATE bin_cbom_lib)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(bin-cbom PRIVATE
+    -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion -Werror=return-type
+  )
+endif()
+
+install(TARGETS bin-cbom RUNTIME DESTINATION bin)
+
 if(BIN_CBOM_BUILD_TESTS)
   enable_testing()
   find_package(Catch2 2.13 REQUIRED)
@@ -101,12 +114,18 @@ if(BIN_CBOM_BUILD_TESTS)
     tests/test_parsers.cpp
     tests/test_scanners.cpp
     tests/test_containers_firmware.cpp
+    tests/test_cbom_cli.cpp
   )
 
   target_link_libraries(bin_cbom_tests
     PRIVATE
       bin_cbom_lib
       Catch2::Catch2
+  )
+
+  target_compile_definitions(bin_cbom_tests
+    PRIVATE
+      BIN_CBOM_EXE_PATH="$<TARGET_FILE:bin-cbom>"
   )
 
   if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
