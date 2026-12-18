@@ -30,6 +30,10 @@ set(BIN_CBOM_CORE_SOURCES
   src/core/sha256.cpp
   src/core/uuid.cpp
   src/core/crypto_catalog.cpp
+  src/parsers/elf_parser.cpp
+  src/parsers/pe_parser.cpp
+  src/parsers/macho_parser.cpp
+  src/parsers/binary_parser.cpp
 )
 
 add_library(bin_cbom_lib STATIC ${BIN_CBOM_CORE_SOURCES})
@@ -84,6 +88,7 @@ if(BIN_CBOM_BUILD_TESTS)
   add_executable(bin_cbom_tests
     tests/test_main.cpp
     tests/test_core.cpp
+    tests/test_parsers.cpp
   )
 
   target_link_libraries(bin_cbom_tests
