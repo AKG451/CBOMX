@@ -40,6 +40,10 @@ set(BIN_CBOM_CORE_SOURCES
   src/scanners/cert_scanner.cpp
   src/scanners/protocol_scanner.cpp
   src/scanners/binary_scanner.cpp
+  src/scanners/target_scanner.cpp
+  src/containers/archive_reader.cpp
+  src/containers/docker_scanner.cpp
+  src/containers/firmware_scanner.cpp
 )
 
 add_library(bin_cbom_lib STATIC ${BIN_CBOM_CORE_SOURCES})
@@ -96,6 +100,7 @@ if(BIN_CBOM_BUILD_TESTS)
     tests/test_core.cpp
     tests/test_parsers.cpp
     tests/test_scanners.cpp
+    tests/test_containers_firmware.cpp
   )
 
   target_link_libraries(bin_cbom_tests
