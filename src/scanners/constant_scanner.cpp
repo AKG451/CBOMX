@@ -10,7 +10,8 @@ namespace bin_cbom {
 void ConstantScanner::add_pattern(std::string algo_id, std::string label,
                                   std::vector<uint8_t> bytes, Confidence conf) {
   if (bytes.size() < 16) return;
-  const uint16_t key = static_cast<uint16_t>(bytes[0]) | (static_cast<uint16_t>(bytes[1]) << 8);
+  const uint16_t key = static_cast<uint16_t>(static_cast<unsigned>(bytes[0]) |
+                                           (static_cast<unsigned>(bytes[1]) << 8U));
   const size_t idx = patterns_.size();
   buckets_[key].push_back(idx);
   patterns_.push_back({std::move(algo_id), std::move(label), std::move(bytes), conf});
@@ -221,7 +222,8 @@ std::vector<CryptoFinding> ConstantScanner::scan(std::span<const uint8_t> data,
   std::unordered_set<std::string> seen;
 
   for (size_t i = 0; i + 16 <= data.size(); ++i) {
-    const uint16_t key = static_cast<uint16_t>(data[i]) | (static_cast<uint16_t>(data[i + 1]) << 8);
+    const uint16_t key = static_cast<uint16_t>(static_cast<unsigned>(data[i]) |
+                                             (static_cast<unsigned>(data[i + 1]) << 8U));
     const auto& bucket = buckets_[key];
     if (bucket.empty()) continue;
 

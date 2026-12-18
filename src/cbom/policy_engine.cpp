@@ -146,7 +146,8 @@ PolicyReport PolicyEngine::evaluate_json(const nlohmann::json& cbom_json, Policy
             PolicySeverity::Info,
             name,
             ref,
-            "Symmetric cipher " + name + " provides 128-bit classical security (NIST Cat 1)",
+            "Symmetric cipher " + name + " provides " + std::to_string(classical_bits) +
+                "-bit classical security (< 256-bit CNSA 2.0 target)",
             "Upgrade to AES-256-GCM for CNSA 2.0 long-term confidentiality.",
         });
       }
