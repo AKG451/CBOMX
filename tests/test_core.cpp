@@ -6,6 +6,7 @@
 #include "bin_cbom/core/types.hpp"
 #include "bin_cbom/core/uuid.hpp"
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -85,4 +86,73 @@ TEST_CASE("CryptoCatalog resolves classical and PQC OIDs accurately", "[core][ca
   REQUIRE(aes->primitive == "ae");
   REQUIRE(aes->mode == "gcm");
   REQUIRE(aes->nist_quantum_level == 5);
+}
+
+TEST_CASE("CryptoCatalog uses keyderive and registers all 12 FIPS 205 SLH-DSA OIDs",
+          "[core][catalog][pqc]") {
+  const auto& cat = CryptoCatalog::instance();
+
+  for (const auto& alg : cat.all()) {
+    for (const auto& fn : alg.functions) {
+      REQUIRE(fn != "derive");
+    }
+  }
+
+  for (const char* kdf_id : {"HKDF", "PBKDF2", "Argon2", "scrypt", "ECDH", "X25519", "X448"}) {
+    const auto kdf = cat.find_by_id(kdf_id);
+    REQUIRE(kdf.has_value());
+    REQUIRE(std::find(kdf->functions.begin(), kdf->functions.end(), "keyderive") !=
+            kdf->functions.end());
+  }
+
+  struct SlhExpect {
+    const char* oid;
+    const char* id;
+    int pq_level;
+  };
+  const SlhExpect expected[] = {
+      {"2.16.840.1.101.3.4.3.20", "SLH-DSA-SHA2-128s", 1},
+      {"2.16.840.1.101.3.4.3.21", "SLH-DSA-SHA2-128f", 1},
+      {"2.16.840.1.101.3.4.3.22", "SLH-DSA-SHA2-192s", 3},
+      {"2.16.840.1.101.3.4.3.23", "SLH-DSA-SHA2-192f", 3},
+      {"2.16.840.1.101.3.4.3.24", "SLH-DSA-SHA2-256s", 5},
+      {"2.16.840.1.101.3.4.3.25", "SLH-DSA-SHA2-256f", 5},
+      {"2.16.840.1.101.3.4.3.26", "SLH-DSA-SHAKE-128s", 1},
+      {"2.16.840.1.101.3.4.3.27", "SLH-DSA-SHAKE-128f", 1},
+      {"2.16.840.1.101.3.4.3.28", "SLH-DSA-SHAKE-192s", 3},
+      {"2.16.840.1.101.3.4.3.29", "SLH-DSA-SHAKE-192f", 3},
+      {"2.16.840.1.101.3.4.3.30", "SLH-DSA-SHAKE-256s", 5},
+      {"2.16.840.1.101.3.4.3.31", "SLH-DSA-SHAKE-256f", 5},
+  };
+  for (const auto& exp : expected) {
+    const auto alg = cat.find_by_oid(exp.oid);
+    REQUIRE(alg.has_value());
+    REQUIRE(alg->id == exp.id);
+    REQUIRE(alg->family == "SLH-DSA");
+    REQUIRE(alg->nist_quantum_level == exp.pq_level);
+    REQUIRE(alg->quantum_safety == QuantumSafety::Safe);
+  }
+}
+
+TEST_CASE("CryptoCatalog resolves newly added classical and SHA-3/SHA-2 OIDs", "[core][catalog]") {
+  const auto& cat = CryptoCatalog::instance();
+  struct OidExpect {
+    const char* oid;
+    const char* id;
+  };
+  const OidExpect items[] = {
+      {"1.3.132.0.33", "ECDSA-P224"},
+      {"2.16.840.1.101.3.4.1.21", "AES-192-ECB"},
+      {"2.16.840.1.101.3.4.1.27", "AES-192-CCM"},
+      {"2.16.840.1.101.3.4.1.25", "AES-192-WRAP"},
+      {"2.16.840.1.101.3.4.2.7", "SHA3-224"},
+      {"2.16.840.1.101.3.4.2.5", "SHA-512/224"},
+      {"2.16.840.1.101.3.4.2.6", "SHA-512/256"},
+      {"1.2.840.113549.2.7", "HMAC-SHA1"},
+  };
+  for (const auto& it : items) {
+    const auto alg = cat.find_by_oid(it.oid);
+    REQUIRE(alg.has_value());
+    REQUIRE(alg->id == it.id);
+  }
 }

@@ -30,7 +30,8 @@ class DockerScanner {
    */
   static ContainerScanOutput scan_tarball(std::span<const uint8_t> tarball_data,
                                           std::string_view source_name,
-                                          const BinaryScanner& scanner);
+                                          const BinaryScanner& scanner,
+                                          size_t threads = 1);
 };
 
 }  // namespace bin_cbom

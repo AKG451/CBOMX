@@ -13,7 +13,7 @@ struct ScanOptions {
   size_t threads = 4;
   bool scan_raw_firmware = false;
   Confidence min_confidence = Confidence::Low;
-  size_t max_file_size_bytes = 512ULL * 1024ULL * 1024ULL;
+  size_t max_file_size_bytes = 2ULL * 1024ULL * 1024ULL * 1024ULL;
 };
 
 struct TargetScanReport {

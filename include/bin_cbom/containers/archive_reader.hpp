@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -23,15 +24,33 @@ struct ArchiveEntry {
   std::vector<uint8_t> data;
 };
 
+struct TarEntryView {
+  std::string path;
+  char typeflag = '0';
+  std::span<const uint8_t> data;
+};
+
 class ArchiveReader {
  public:
-  static constexpr size_t kDefaultMaxOutputBytes = 256ULL * 1024ULL * 1024ULL;
+  static constexpr size_t kDefaultMaxOutputBytes = 512ULL * 1024ULL * 1024ULL;
+  static constexpr size_t kDefaultMaxContainerBytes = 2048ULL * 1024ULL * 1024ULL;
 
   static CompressionType sniff_compression(std::span<const uint8_t> data);
 
   static std::optional<std::vector<uint8_t>> decompress(
       std::span<const uint8_t> data, CompressionType type,
       size_t max_output_bytes = kDefaultMaxOutputBytes);
+
+  /**
+   * Streams TAR entries via zero-copy TarEntryView spans without copying payloads.
+   * Returns false if input is not a valid TAR (or decompression fails); returns true
+   * when TAR parsing completes or stops early via callback. Sets *truncated = true
+   * when max_output_bytes or archive bounds are exceeded.
+   */
+  static bool walk_tar(std::span<const uint8_t> data,
+                       const std::function<bool(const TarEntryView&)>& cb,
+                       size_t max_output_bytes = kDefaultMaxContainerBytes,
+                       bool* truncated = nullptr);
 
   /**
    * Automatically decompresses (if compressed) and parses a TAR archive.

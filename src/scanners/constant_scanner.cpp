@@ -3,18 +3,47 @@
 #include "scanner_utils.hpp"
 
 #include <cstring>
-#include <unordered_set>
 
 namespace bin_cbom {
 
 void ConstantScanner::add_pattern(std::string algo_id, std::string label,
                                   std::vector<uint8_t> bytes, Confidence conf) {
   if (bytes.size() < 16) return;
-  const uint16_t key = static_cast<uint16_t>(static_cast<unsigned>(bytes[0]) |
-                                           (static_cast<unsigned>(bytes[1]) << 8U));
+
+  auto is_common_pair = [](uint8_t a, uint8_t b) {
+    const uint16_t k = static_cast<uint16_t>(static_cast<unsigned>(a) |
+                                             (static_cast<unsigned>(b) << 8U));
+    return k == 0x0000U || k == 0x0001U || k == 0x0100U || k == 0xffffU;
+  };
+
+  size_t best_off = 0;
+  int best_score = -1000000;
+  for (size_t off = 0; off + 1 < bytes.size(); ++off) {
+    const uint8_t a = bytes[off];
+    const uint8_t b = bytes[off + 1];
+    const uint16_t k = static_cast<uint16_t>(static_cast<unsigned>(a) |
+                                             (static_cast<unsigned>(b) << 8U));
+    int score = 0;
+    if (is_common_pair(a, b)) {
+      score = -1000;
+    } else {
+      if (a != 0x00U && b != 0x00U) score += 20;
+      if (a != 0xffU && b != 0xffU) score += 20;
+      if (a != b) score += 10;
+      if (a == 0x20U || b == 0x20U || a == 0x30U || b == 0x30U) score -= 5;
+      score -= static_cast<int>(buckets_[k].size()) * 4;
+    }
+    if (score > best_score) {
+      best_score = score;
+      best_off = off;
+    }
+  }
+
+  const uint16_t key = static_cast<uint16_t>(static_cast<unsigned>(bytes[best_off]) |
+                                           (static_cast<unsigned>(bytes[best_off + 1]) << 8U));
   const size_t idx = patterns_.size();
   buckets_[key].push_back(idx);
-  patterns_.push_back({std::move(algo_id), std::move(label), std::move(bytes), conf});
+  patterns_.push_back({std::move(algo_id), std::move(label), std::move(bytes), best_off, conf});
 }
 
 void ConstantScanner::add_u32_pattern_both_endians(std::string algo_id, std::string label,
@@ -106,7 +135,19 @@ ConstantScanner::ConstantScanner() : buckets_(65536) {
       {0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U,
        0x3956c25bU, 0x59f111f1U, 0x923f82a4U, 0xab1c5ed5U});
 
-  // 3. SHA-512 K512 round constants
+  // 3. SHA-384 & SHA-512 initial hash values (H0..H7) & SHA-512 K512 round constants
+  add_u64_pattern_both_endians(
+      "SHA-384", "sha384-iv",
+      {0xcbbb9d5dc1059ed8ULL, 0x629a292a367cd507ULL,
+       0x9159015a3070dd17ULL, 0x152fecd8f70e5939ULL,
+       0x67332667ffc00b31ULL, 0x8eb44a8768581511ULL,
+       0xdb0c2e0d64f98fa7ULL, 0x47b5481dbefa4fa4ULL});
+  add_u64_pattern_both_endians(
+      "SHA-512", "sha512-iv",
+      {0x6a09e667f3bcc908ULL, 0xbb67ae8584caa73bULL,
+       0x3c6ef372fe94f82bULL, 0xa54ff53a5f1d36f1ULL,
+       0x510e527fade682d1ULL, 0x9b05688c2b3e6c1fULL,
+       0x1f83d9abfb41bd6bULL, 0x5be0cd19137e2179ULL});
   add_u64_pattern_both_endians(
       "SHA-512", "sha512-k512",
       {0x428a2f98d728ae22ULL, 0x7137449123ef65cdULL,
@@ -195,6 +236,30 @@ ConstantScanner::ConstantScanner() : buckets_(65536) {
                0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
                0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
                0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff});
+  // NIST P-384 (secp384r1) prime: 2^384 - 2^128 - 2^96 + 2^32 - 1 (48 bytes)
+  add_pattern("ECDSA-P384", "p384-prime-be",
+              {0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+               0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+               0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+               0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe,
+               0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00,
+               0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff});
+  add_pattern("ECDSA-P384", "p384-prime-le",
+              {0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00,
+               0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff,
+               0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+               0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+               0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+               0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff});
+  // NIST P-521 (secp521r1) prime: 2^521 - 1 (66 bytes)
+  {
+    std::vector<uint8_t> p521_be(66, 0xff);
+    p521_be[0] = 0x01;
+    add_pattern("ECDSA-P521", "p521-prime-be", std::move(p521_be));
+    std::vector<uint8_t> p521_le(66, 0xff);
+    p521_le[65] = 0x01;
+    add_pattern("ECDSA-P521", "p521-prime-le", std::move(p521_le));
+  }
 
   // 12. Post-Quantum Cryptography: ML-KEM (FIPS 203, q=3329) & ML-DSA (FIPS 204, q=8380417) NTT zetas
   add_i16_pattern_both_endians(
@@ -208,6 +273,13 @@ ConstantScanner::ConstantScanner() : buckets_(65536) {
   add_i32_pattern_both_endians(
       "ML-DSA", "ml-dsa-ntt-zetas-mont",
       {25847, -2608894, -518909, 237124, -777960, -876248, 466468, 1826347});
+  // FIPS 204 standard-domain NTT zetas (q = 8380417, k = 1..7 matches both [0..7] and [1..8])
+  add_u32_pattern_both_endians(
+      "ML-DSA", "ml-dsa-ntt-zetas-std",
+      {4808194U, 3765607U, 3761513U, 5178923U, 5496691U, 5234739U, 5178987U});
+  add_i32_pattern_both_endians(
+      "ML-DSA", "ml-dsa-ntt-zetas-std-signed",
+      {-3572223, 3765607, 3761513, -3201494, -2883726, -3145678, -3201430});
 }
 
 std::vector<CryptoFinding> ConstantScanner::scan(std::span<const uint8_t> data,
@@ -219,19 +291,25 @@ std::vector<CryptoFinding> ConstantScanner::scan(std::span<const uint8_t> data,
   const auto& catalog = CryptoCatalog::instance();
   const std::string loc = !location.empty() ? std::string(location)
                                             : (binary != nullptr ? binary->path : "");
-  std::unordered_set<std::string> seen;
+  std::vector<uint8_t> matched(patterns_.size(), 0);
 
-  for (size_t i = 0; i + 16 <= data.size(); ++i) {
-    const uint16_t key = static_cast<uint16_t>(static_cast<unsigned>(data[i]) |
-                                             (static_cast<unsigned>(data[i + 1]) << 8U));
+  const uint8_t* ptr = data.data();
+  const size_t n = data.size();
+
+  for (size_t i = 0; i + 2 <= n; ++i) {
+    const uint16_t key = static_cast<uint16_t>(static_cast<unsigned>(ptr[i]) |
+                                             (static_cast<unsigned>(ptr[i + 1]) << 8U));
     const auto& bucket = buckets_[key];
     if (bucket.empty()) continue;
 
     for (size_t pidx : bucket) {
+      if (matched[pidx]) continue;
       const auto& pat = patterns_[pidx];
-      if (i + pat.bytes.size() > data.size()) continue;
-      if (std::memcmp(data.data() + i, pat.bytes.data(), pat.bytes.size()) == 0) {
-        if (!seen.insert(pat.algo_id + "|" + pat.label).second) continue;
+      if (i < pat.anchor_offset) continue;
+      const size_t start = i - pat.anchor_offset;
+      if (start + pat.bytes.size() > n) continue;
+      if (std::memcmp(ptr + start, pat.bytes.data(), pat.bytes.size()) == 0) {
+        matched[pidx] = 1;
 
         const auto algo = catalog.find_by_id(pat.algo_id);
         CryptoFinding f;
@@ -241,8 +319,8 @@ std::vector<CryptoFinding> ConstantScanner::scan(std::span<const uint8_t> data,
         f.oid = algo.has_value() ? algo->primary_oid : "";
         f.confidence = pat.confidence;
         f.occurrence.location = loc;
-        f.occurrence.section = detail::find_section_for_offset(binary, i);
-        f.occurrence.offset = i;
+        f.occurrence.section = detail::find_section_for_offset(binary, start);
+        f.occurrence.offset = start;
         f.occurrence.method = DetectionMethod::CryptoConstant;
         f.occurrence.confidence = pat.confidence;
         f.occurrence.context = "matched constant table '" + pat.label + "'";

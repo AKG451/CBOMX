@@ -1,4 +1,5 @@
 #include "bin_cbom/parsers/binary_parser.hpp"
+#include "bin_cbom/parsers/ar_parser.hpp"
 #include "bin_cbom/parsers/elf_parser.hpp"
 #include "bin_cbom/parsers/macho_parser.hpp"
 #include "bin_cbom/parsers/pe_parser.hpp"
@@ -6,6 +7,7 @@
 namespace bin_cbom {
 
 BinaryFormat BinaryParser::sniff_format(std::span<const uint8_t> data) {
+  if (ArParser::is_ar(data)) return BinaryFormat::Archive;
   if (ElfParser::is_elf(data)) return BinaryFormat::Elf;
   if (PeParser::is_pe(data)) return BinaryFormat::Pe;
   if (MachoParser::is_macho_fat(data)) return BinaryFormat::MachOFat;

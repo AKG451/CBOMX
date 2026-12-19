@@ -11,7 +11,7 @@
 #include <cctype>
 #include <cstring>
 #include <fstream>
-#include <mutex>
+#include <limits>
 #include <thread>
 
 namespace bin_cbom {
@@ -58,7 +58,8 @@ TargetScanReport TargetScanner::scan_single_file(const std::filesystem::path& pa
   std::error_code ec;
   const auto file_size = std::filesystem::file_size(path, ec);
   if (ec || file_size == 0) return report;
-  if (file_size > opts.max_file_size_bytes) {
+  if (file_size > opts.max_file_size_bytes ||
+      file_size > static_cast<uintmax_t>(std::numeric_limits<std::streamsize>::max())) {
     report.warnings.push_back("Skipping oversized file: " + path.string());
     return report;
   }
@@ -68,10 +69,18 @@ TargetScanReport TargetScanner::scan_single_file(const std::filesystem::path& pa
     report.warnings.push_back("Unable to open file: " + path.string());
     return report;
   }
-  std::vector<uint8_t> data((std::istreambuf_iterator<char>(ifs)),
-                            std::istreambuf_iterator<char>());
+  std::vector<uint8_t> data(static_cast<size_t>(file_size));
+  if (!ifs.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(file_size))) {
+    const auto bytes_read = static_cast<size_t>(ifs.gcount());
+    if (bytes_read == 0) {
+      report.warnings.push_back("Failed to read file: " + path.string());
+      return report;
+    }
+    data.resize(bytes_read);
+    report.warnings.push_back("File truncated during read: " + path.string());
+  }
 
-  // 1. Check executable binary formats (ELF / PE / Mach-O / Fat)
+  // 1. Check executable binary formats & static libraries (ELF / PE / Mach-O / Fat / .a Archive)
   if (BinaryParser::sniff_format(data) != BinaryFormat::Unknown) {
     report.artifacts = binary_scanner_.scan_buffer(data, path.string(), false);
     if (!report.artifacts.empty()) {
@@ -86,9 +95,44 @@ TargetScanReport TargetScanner::scan_single_file(const std::filesystem::path& pa
       has_extension(path, {".tar", ".tgz", ".tar.gz", ".tar.zst", ".tar.xz", ".oci"});
   const auto comp = ArchiveReader::sniff_compression(data);
   if (archive_ext || ArchiveReader::is_tar(data) || comp != CompressionType::None) {
-    if (auto entries = ArchiveReader::read_tar(data)) {
-      if (DockerScanner::is_container_image(*entries)) {
-        auto cout = DockerScanner::scan_tarball(data, path.string(), binary_scanner_);
+    std::vector<uint8_t> decompressed_buf;
+    std::span<const uint8_t> tar_span = data;
+    if (comp != CompressionType::None) {
+      auto dec = ArchiveReader::decompress(data, comp, ArchiveReader::kDefaultMaxContainerBytes);
+      if (dec) {
+        decompressed_buf = std::move(*dec);
+        tar_span = decompressed_buf;
+      } else if (archive_ext) {
+        report.warnings.push_back(
+            "Failed to decompress archive (or exceeded 2 GiB limit): " + path.string());
+        return report;
+      }
+    }
+
+    if (ArchiveReader::is_tar(tar_span)) {
+      if (!decompressed_buf.empty()) {
+        std::vector<uint8_t>().swap(data);
+      }
+
+      bool has_manifest = false;
+      bool has_oci_layout = false;
+      bool has_index = false;
+      const bool sniff_ok = ArchiveReader::walk_tar(
+          tar_span,
+          [&](const TarEntryView& view) {
+            if (view.path == "manifest.json") has_manifest = true;
+            else if (view.path == "oci-layout") has_oci_layout = true;
+            else if (view.path == "index.json") has_index = true;
+            if (has_manifest || (has_oci_layout && has_index)) {
+              return false;
+            }
+            return true;
+          },
+          ArchiveReader::kDefaultMaxContainerBytes, nullptr);
+
+      if (sniff_ok && (has_manifest || (has_oci_layout && has_index))) {
+        auto cout =
+            DockerScanner::scan_tarball(tar_span, path.string(), binary_scanner_, opts.threads);
         report.target_name = cout.image_name;
         report.target_type = "container";
         report.artifacts = std::move(cout.artifacts);
@@ -96,35 +140,47 @@ TargetScanReport TargetScanner::scan_single_file(const std::filesystem::path& pa
         filter_findings(report.artifacts, opts.min_confidence);
         return report;
       }
-      // Generic TAR archive -> scan contained binaries/certs
-      report.target_type = "file";
-      CertScanner cert_scanner;
-      for (const auto& entry : *entries) {
-        if (entry.typeflag != '0' || entry.data.empty()) continue;
-        const std::string vpath = path.string() + ":" + entry.path;
-        if (BinaryParser::sniff_format(entry.data) != BinaryFormat::Unknown) {
-          auto res = binary_scanner_.scan_buffer(entry.data, vpath, false);
-          for (auto& r : res) {
-            if (!r.findings.empty() || !r.library_dependencies.empty()) {
-              report.artifacts.push_back(std::move(r));
-            }
-          }
-        } else if (has_extension(entry.path, {".pem", ".crt", ".cer", ".der", ".key"})) {
-          auto certs = cert_scanner.scan(entry.data, nullptr, vpath);
-          if (!certs.empty()) {
-            ArtifactScanResult r;
-            r.target_id = vpath;
-            r.display_name = entry.path;
-            r.component_type = "data";
-            r.sha256 = Sha256::hex_digest(entry.data);
-            r.size_bytes = entry.data.size();
-            r.findings = std::move(certs);
-            report.artifacts.push_back(std::move(r));
-          }
+
+      if (sniff_ok) {
+        report.target_type = "file";
+        CertScanner cert_scanner;
+        bool tar_truncated = false;
+        ArchiveReader::walk_tar(
+            tar_span,
+            [&](const TarEntryView& entry) {
+              if (entry.typeflag != '0' || entry.data.empty()) return true;
+              const std::string vpath = path.string() + ":" + entry.path;
+              if (BinaryParser::sniff_format(entry.data) != BinaryFormat::Unknown) {
+                auto res = binary_scanner_.scan_buffer(entry.data, vpath, false);
+                for (auto& r : res) {
+                  if (!r.findings.empty() || !r.library_dependencies.empty()) {
+                    report.artifacts.push_back(std::move(r));
+                  }
+                }
+              } else if (has_extension(entry.path,
+                                       {".pem", ".crt", ".cer", ".der", ".key", ".pub"})) {
+                auto certs = cert_scanner.scan(entry.data, nullptr, vpath);
+                if (!certs.empty()) {
+                  ArtifactScanResult r;
+                  r.target_id = vpath;
+                  r.display_name = entry.path;
+                  r.component_type = "data";
+                  r.sha256 = Sha256::hex_digest(entry.data);
+                  r.size_bytes = entry.data.size();
+                  r.findings = std::move(certs);
+                  report.artifacts.push_back(std::move(r));
+                }
+              }
+              return true;
+            },
+            ArchiveReader::kDefaultMaxContainerBytes, &tar_truncated);
+        if (tar_truncated) {
+          report.warnings.push_back("Archive exceeded size limit and was truncated: " +
+                                    path.string());
         }
+        filter_findings(report.artifacts, opts.min_confidence);
+        return report;
       }
-      filter_findings(report.artifacts, opts.min_confidence);
-      return report;
     }
   }
 

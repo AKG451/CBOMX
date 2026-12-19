@@ -19,6 +19,7 @@ constexpr uint32_t FAT_CIGAM = 0xBEBAFECAU;
 constexpr uint32_t FAT_MAGIC_64 = 0xCAFEBABFU;
 constexpr uint32_t FAT_CIGAM_64 = 0xBFBAFECAU;
 
+constexpr uint32_t MH_TWOLEVEL = 0x80U;
 constexpr uint32_t MH_PIE = 0x00200000U;
 
 constexpr uint32_t CPU_ARCH_ABI64 = 0x01000000U;
@@ -37,6 +38,7 @@ constexpr uint32_t LC_LOAD_WEAK_DYLIB = 0x18 | LC_REQ_DYLD;
 constexpr uint32_t LC_SEGMENT_64 = 0x19;
 constexpr uint32_t LC_UUID = 0x1B;
 constexpr uint32_t LC_REEXPORT_DYLIB = 0x1F | LC_REQ_DYLD;
+constexpr uint32_t LC_LAZY_LOAD_DYLIB = 0x20;
 constexpr uint32_t LC_CODE_SIGNATURE = 0x1D;
 constexpr uint32_t LC_LOAD_UPWARD_DYLIB = 0x23 | LC_REQ_DYLD;
 
@@ -104,6 +106,8 @@ std::optional<ParsedBinary> parse_thin(std::span<const uint8_t> data,
   bin.sha256 = Sha256::hex_digest(data);
 
   bool has_symtab = false;
+  const bool twolevel = (flags & MH_TWOLEVEL) != 0;
+  std::vector<std::pair<size_t, uint8_t>> sym_ordinals;
   size_t lc_off = hdr_size;
   const size_t lc_end = hdr_size + sizeofcmds;
 
@@ -169,11 +173,18 @@ std::optional<ParsedBinary> parse_thin(std::span<const uint8_t> data,
           sym.address = is64 ? r.read_u64(n_off + 8).value_or(0) : r.read_u32(n_off + 8).value_or(0);
           sym.is_import = ((n_type & N_TYPE) == N_UNDF) && ((n_type & N_EXT) != 0);
           sym.is_export = ((n_type & N_TYPE) != N_UNDF) && ((n_type & N_EXT) != 0);
+          if (twolevel && sym.is_import) {
+            const uint16_t n_desc = r.read_u16(n_off + 6).value_or(0);
+            const uint8_t ord = static_cast<uint8_t>((n_desc >> 8) & 0xFFU);
+            if (ord >= 1 && ord < 0xFEU) {
+              sym_ordinals.emplace_back(bin.symbols.size(), ord);
+            }
+          }
           bin.symbols.push_back(std::move(sym));
         }
       }
     } else if ((cmd == LC_LOAD_DYLIB || cmd == LC_LOAD_WEAK_DYLIB || cmd == LC_REEXPORT_DYLIB ||
-                cmd == LC_LOAD_UPWARD_DYLIB) &&
+                cmd == LC_LOAD_UPWARD_DYLIB || cmd == LC_LAZY_LOAD_DYLIB) &&
                cmdsize >= 24) {
       const uint32_t name_off = r.read_u32(lc_off + 8).value_or(0);
       if (name_off >= 24 && name_off < cmdsize) {
@@ -203,6 +214,14 @@ std::optional<ParsedBinary> parse_thin(std::span<const uint8_t> data,
     }
 
     lc_off += cmdsize;
+  }
+
+  if (twolevel) {
+    for (const auto& [sym_idx, ord] : sym_ordinals) {
+      if (ord >= 1 && static_cast<size_t>(ord) <= bin.dependencies.size()) {
+        bin.symbols[sym_idx].library = bin.dependencies[static_cast<size_t>(ord) - 1];
+      }
+    }
   }
 
   bin.is_stripped = !has_symtab;
@@ -275,6 +294,8 @@ std::vector<ParsedBinary> MachoParser::parse(std::span<const uint8_t> data,
         std::string(virtual_path) + "#" + to_string(map_macho_cpu(cputype));
     if (auto bin = parse_thin(data.subspan(static_cast<size_t>(slice_off), static_cast<size_t>(slice_sz)),
                               slice_path)) {
+      bin->slice_offset = slice_off;
+      bin->slice_size = slice_sz;
       results.push_back(std::move(*bin));
     }
   }

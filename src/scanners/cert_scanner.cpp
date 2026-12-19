@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <cstring>
 #include <iomanip>
 #include <sstream>
@@ -122,13 +123,23 @@ std::string parse_dn(std::span<const uint8_t> name_seq) {
 
 std::string format_asn1_time(const DerTlv& tlv) {
   const std::string s(reinterpret_cast<const char*>(tlv.content.data()), tlv.content.size());
-  if (tlv.tag == 0x17 && s.size() >= 12) {  // UTCTime: YYMMDDHHMMSSZ
-    const int yy = std::stoi(s.substr(0, 2));
-    const std::string yyyy = (yy >= 50 ? "19" : "20") + s.substr(0, 2);
-    return yyyy + "-" + s.substr(2, 2) + "-" + s.substr(4, 2) + "T" + s.substr(6, 2) + ":" +
-           s.substr(8, 2) + ":" + s.substr(10, 2) + "Z";
+  auto all_digits = [](std::string_view sv) {
+    return std::all_of(sv.begin(), sv.end(),
+                       [](unsigned char c) { return std::isdigit(c) != 0; });
+  };
+
+  if (tlv.tag == 0x17 && s.size() >= 12 && all_digits(std::string_view(s).substr(0, 12))) {
+    // UTCTime: YYMMDDHHMMSSZ
+    int yy = 0;
+    auto [ptr, ec] = std::from_chars(s.data(), s.data() + 2, yy);
+    if (ec == std::errc{} && ptr == s.data() + 2) {
+      const std::string yyyy = (yy >= 50 ? "19" : "20") + s.substr(0, 2);
+      return yyyy + "-" + s.substr(2, 2) + "-" + s.substr(4, 2) + "T" + s.substr(6, 2) + ":" +
+             s.substr(8, 2) + ":" + s.substr(10, 2) + "Z";
+    }
   }
-  if (tlv.tag == 0x18 && s.size() >= 14) {  // GeneralizedTime: YYYYMMDDHHMMSSZ
+  if (tlv.tag == 0x18 && s.size() >= 14 && all_digits(std::string_view(s).substr(0, 14))) {
+    // GeneralizedTime: YYYYMMDDHHMMSSZ
     return s.substr(0, 4) + "-" + s.substr(4, 2) + "-" + s.substr(6, 2) + "T" + s.substr(8, 2) +
            ":" + s.substr(10, 2) + ":" + s.substr(12, 2) + "Z";
   }
@@ -139,14 +150,74 @@ std::string map_sig_oid_name(const std::string& oid) {
   if (oid == "1.2.840.113549.1.1.11") return "sha256WithRSAEncryption";
   if (oid == "1.2.840.113549.1.1.12") return "sha384WithRSAEncryption";
   if (oid == "1.2.840.113549.1.1.13") return "sha512WithRSAEncryption";
+  if (oid == "1.2.840.113549.1.1.10") return "RSASSA-PSS";
   if (oid == "1.2.840.113549.1.1.5") return "sha1WithRSAEncryption";
   if (oid == "1.2.840.113549.1.1.4") return "md5WithRSAEncryption";
   if (oid == "1.2.840.10045.4.3.2") return "ecdsa-with-SHA256";
   if (oid == "1.2.840.10045.4.3.3") return "ecdsa-with-SHA384";
   if (oid == "1.2.840.10045.4.3.4") return "ecdsa-with-SHA512";
   if (oid == "1.3.101.112") return "Ed25519";
+  if (oid == "1.3.101.113") return "Ed448";
+  if (oid == "2.16.840.1.101.3.4.3.17") return "ML-DSA-44";
+  if (oid == "2.16.840.1.101.3.4.3.18") return "ML-DSA-65";
+  if (oid == "2.16.840.1.101.3.4.3.19") return "ML-DSA-87";
+  if (oid == "2.16.840.1.101.3.4.3.20") return "SLH-DSA-SHA2-128s";
+  if (oid == "2.16.840.1.101.3.4.3.21") return "SLH-DSA-SHA2-128f";
+  if (oid == "2.16.840.1.101.3.4.3.22") return "SLH-DSA-SHA2-192s";
+  if (oid == "2.16.840.1.101.3.4.3.23") return "SLH-DSA-SHA2-192f";
+  if (oid == "2.16.840.1.101.3.4.3.24") return "SLH-DSA-SHA2-256s";
+  if (oid == "2.16.840.1.101.3.4.3.25") return "SLH-DSA-SHA2-256f";
+  if (oid == "2.16.840.1.101.3.4.3.26") return "SLH-DSA-SHAKE-128s";
+  if (oid == "2.16.840.1.101.3.4.3.27") return "SLH-DSA-SHAKE-128f";
+  if (oid == "2.16.840.1.101.3.4.3.28") return "SLH-DSA-SHAKE-192s";
+  if (oid == "2.16.840.1.101.3.4.3.29") return "SLH-DSA-SHAKE-192f";
+  if (oid == "2.16.840.1.101.3.4.3.30") return "SLH-DSA-SHAKE-256s";
+  if (oid == "2.16.840.1.101.3.4.3.31") return "SLH-DSA-SHAKE-256f";
   if (auto algo = CryptoCatalog::instance().find_by_oid(oid)) return algo->name;
   return oid;
+}
+
+std::string map_pk_oid_name(const std::string& oid) {
+  if (oid == "1.2.840.113549.1.1.1" || oid == "1.2.840.113549.1.1.10") return "RSA";
+  if (oid == "1.3.101.112") return "Ed25519";
+  if (oid == "1.3.101.113") return "Ed448";
+  if (oid == "1.3.101.110") return "X25519";
+  if (oid == "1.3.101.111") return "X448";
+  if (oid == "2.16.840.1.101.3.4.3.17") return "ML-DSA-44";
+  if (oid == "2.16.840.1.101.3.4.3.18") return "ML-DSA-65";
+  if (oid == "2.16.840.1.101.3.4.3.19") return "ML-DSA-87";
+  if (oid == "2.16.840.1.101.3.4.3.20") return "SLH-DSA-SHA2-128s";
+  if (oid == "2.16.840.1.101.3.4.3.21") return "SLH-DSA-SHA2-128f";
+  if (oid == "2.16.840.1.101.3.4.3.22") return "SLH-DSA-SHA2-192s";
+  if (oid == "2.16.840.1.101.3.4.3.23") return "SLH-DSA-SHA2-192f";
+  if (oid == "2.16.840.1.101.3.4.3.24") return "SLH-DSA-SHA2-256s";
+  if (oid == "2.16.840.1.101.3.4.3.25") return "SLH-DSA-SHA2-256f";
+  if (oid == "2.16.840.1.101.3.4.3.26") return "SLH-DSA-SHAKE-128s";
+  if (oid == "2.16.840.1.101.3.4.3.27") return "SLH-DSA-SHAKE-128f";
+  if (oid == "2.16.840.1.101.3.4.3.28") return "SLH-DSA-SHAKE-192s";
+  if (oid == "2.16.840.1.101.3.4.3.29") return "SLH-DSA-SHAKE-192f";
+  if (oid == "2.16.840.1.101.3.4.3.30") return "SLH-DSA-SHAKE-256s";
+  if (oid == "2.16.840.1.101.3.4.3.31") return "SLH-DSA-SHAKE-256f";
+  if (auto algo = CryptoCatalog::instance().find_by_oid(oid)) return algo->id;
+  return oid;
+}
+
+std::string_view strip_pem_rfc1421_headers(std::string_view body) {
+  while (!body.empty()) {
+    // Skip leading whitespace/newlines
+    size_t start = 0;
+    while (start < body.size() && (body[start] == '\r' || body[start] == '\n')) ++start;
+    body.remove_prefix(start);
+    const size_t line_end = body.find('\n');
+    const std::string_view line = (line_end == std::string_view::npos) ? body : body.substr(0, line_end);
+    if (line.rfind("Proc-Type:", 0) == 0 || line.rfind("DEK-Info:", 0) == 0) {
+      if (line_end == std::string_view::npos) return {};
+      body.remove_prefix(line_end + 1);
+      continue;
+    }
+    break;
+  }
+  return body;
 }
 
 int infer_rsa_bits_from_spki_bitstring(std::span<const uint8_t> bitstr) {
@@ -165,30 +236,42 @@ void scan_der_certs_in_buffer(std::span<const uint8_t> buf, std::string_view loc
                               const ParsedBinary* binary, uint64_t base_offset,
                               std::unordered_set<std::string>& seen_fp,
                               std::vector<CryptoFinding>& out) {
-  for (size_t i = 0; i + 16 < buf.size(); ++i) {
-    if (buf[i] != 0x30 || (buf[i + 1] != 0x82 && buf[i + 1] != 0x81)) continue;
-    auto outer = read_der_tlv(buf, i);
-    if (!outer || outer->full.size() < 64 || outer->full.size() > 16384) continue;
-    if (auto cert = CertScanner::parse_x509_der(outer->full)) {
-      if (!seen_fp.insert(cert->sha256_fingerprint).second) {
-        i += outer->full.size() - 1;
-        continue;
-      }
-      CryptoFinding f;
-      f.asset_id = "X509-" + cert->sha256_fingerprint.substr(0, 12);
-      f.asset_type = CryptoAssetType::Certificate;
-      f.name = cert->subject.empty() ? "X.509 Certificate" : cert->subject;
-      f.confidence = Confidence::High;
-      f.occurrence.location = std::string(loc);
-      f.occurrence.section = detail::find_section_for_offset(binary, base_offset + i);
-      f.occurrence.offset = base_offset + i;
-      f.occurrence.method = DetectionMethod::EmbeddedCertificate;
-      f.occurrence.confidence = Confidence::High;
-      f.occurrence.context = "DER X.509 certificate (issuer=" + cert->issuer + ")";
-      f.certificate = std::move(*cert);
-      out.push_back(std::move(f));
-      i += outer->full.size() - 1;
+  const uint8_t* ptr = buf.data();
+  const size_t n = buf.size();
+  size_t pos = 0;
+  while (pos + 16 < n) {
+    const void* found = std::memchr(ptr + pos, 0x30, n - 16 - pos);
+    if (found == nullptr) break;
+    const size_t i = static_cast<size_t>(static_cast<const uint8_t*>(found) - ptr);
+    if (ptr[i + 1] != 0x82 && ptr[i + 1] != 0x81) {
+      pos = i + 1;
+      continue;
     }
+    auto outer = read_der_tlv(buf, i);
+    if (!outer || outer->full.size() < 64 || outer->full.size() > 16384) {
+      pos = i + 1;
+      continue;
+    }
+    if (auto cert = CertScanner::parse_x509_der(outer->full)) {
+      if (seen_fp.insert(cert->sha256_fingerprint).second) {
+        CryptoFinding f;
+        f.asset_id = "X509-" + cert->sha256_fingerprint.substr(0, 12);
+        f.asset_type = CryptoAssetType::Certificate;
+        f.name = cert->subject.empty() ? "X.509 Certificate" : cert->subject;
+        f.confidence = Confidence::High;
+        f.occurrence.location = std::string(loc);
+        f.occurrence.section = detail::find_section_for_offset(binary, base_offset + i);
+        f.occurrence.offset = base_offset + i;
+        f.occurrence.method = DetectionMethod::EmbeddedCertificate;
+        f.occurrence.confidence = Confidence::High;
+        f.occurrence.context = "DER X.509 certificate (issuer=" + cert->issuer + ")";
+        f.certificate = std::move(*cert);
+        out.push_back(std::move(f));
+      }
+      pos = i + outer->full.size();
+      continue;
+    }
+    pos = i + 1;
   }
 }
 
@@ -213,10 +296,18 @@ std::optional<std::vector<uint8_t>> CertScanner::base64_decode(std::string_view 
   std::vector<uint8_t> out;
   uint32_t val = 0;
   int valb = -8;
+  bool seen_pad = false;
+  int pad_count = 0;
   for (char raw_c : input) {
     const unsigned char c = static_cast<unsigned char>(raw_c);
     if (std::isspace(c)) continue;
-    if (c == '=') break;
+    if (c == '=') {
+      seen_pad = true;
+      ++pad_count;
+      if (pad_count > 2) return std::nullopt;
+      continue;
+    }
+    if (seen_pad) return std::nullopt;
     const int8_t d = kDec[c];
     if (d == -1) return std::nullopt;
     val = (val << 6) + static_cast<uint32_t>(d);
@@ -286,7 +377,8 @@ std::optional<CertificateInfo> CertScanner::parse_x509_der(std::span<const uint8
 
   // Signature algorithm OID
   if (auto sig_oid = read_der_tlv(sig_alg->content, 0); sig_oid && sig_oid->tag == 0x06) {
-    info.signature_algorithm = map_sig_oid_name(decode_oid_bytes(sig_oid->content));
+    info.signature_algorithm_oid = decode_oid_bytes(sig_oid->content);
+    info.signature_algorithm = map_sig_oid_name(info.signature_algorithm_oid);
   }
 
   // Validity dates
@@ -301,20 +393,31 @@ std::optional<CertificateInfo> CertScanner::parse_x509_der(std::span<const uint8
   if (auto alg_id = read_der_tlv(spki->content, 0); alg_id && alg_id->tag == 0x30) {
     if (auto pk_oid = read_der_tlv(alg_id->content, 0); pk_oid && pk_oid->tag == 0x06) {
       const std::string oid_str = decode_oid_bytes(pk_oid->content);
+      info.public_key_oid = oid_str;
       if (auto algo = CryptoCatalog::instance().find_by_oid(oid_str)) {
         info.public_key_algorithm = algo->id;
       } else {
-        info.public_key_algorithm = oid_str;
+        info.public_key_algorithm = map_pk_oid_name(oid_str);
       }
-      // Check curve parameter OID if EC
-      if (oid_str == "1.2.840.10045.2.1") {
+      if (oid_str == "1.3.101.112" || oid_str == "1.3.101.110") {
+        info.public_key_bits = 256;
+      } else if (oid_str == "1.3.101.113" || oid_str == "1.3.101.111") {
+        info.public_key_bits = 448;
+      } else if (oid_str == "1.2.840.10045.2.1") {
+        // Check curve parameter OID if EC
         if (auto param = read_der_tlv(alg_id->content, pk_oid->full.size());
             param && param->tag == 0x06) {
           const std::string curve_oid = decode_oid_bytes(param->content);
           if (auto calgo = CryptoCatalog::instance().find_by_oid(curve_oid)) {
             info.public_key_algorithm = calgo->id;
             if (!calgo->parameter_set.empty()) {
-              info.public_key_bits = std::stoi(calgo->parameter_set);
+              int bits = 0;
+              const char* begin = calgo->parameter_set.data();
+              const char* end = begin + calgo->parameter_set.size();
+              auto [ptr, ec] = std::from_chars(begin, end, bits);
+              if (ec == std::errc{} && ptr == end) {
+                info.public_key_bits = bits;
+              }
             }
           }
         }
@@ -376,23 +479,28 @@ std::vector<CryptoFinding> CertScanner::scan(std::span<const uint8_t> data,
         }
       }
     } else if (label.find("KEY") != std::string::npos) {
-      CryptoFinding f;
-      f.asset_id = "PEM-" + label;
-      f.asset_type = CryptoAssetType::RelatedCryptoMaterial;
-      f.name = "Embedded " + label;
-      f.confidence = Confidence::High;
-      f.occurrence.location = loc;
-      f.occurrence.section = detail::find_section_for_offset(binary, pos);
-      f.occurrence.offset = pos;
-      f.occurrence.method = DetectionMethod::EmbeddedKeyMaterial;
-      f.occurrence.confidence = Confidence::High;
-      f.occurrence.context = "Embedded PEM block: " + label;
-      KeyMaterialInfo km;
-      km.format = "PEM";
-      km.label = label;
-      km.type = (label.find("PUBLIC") != std::string::npos) ? "public-key" : "private-key";
-      f.key_material = std::move(km);
-      findings.push_back(std::move(f));
+      const std::string_view raw_body = text.substr(hdr_end + 5, end_pos - (hdr_end + 5));
+      const std::string_view key_b64 = strip_pem_rfc1421_headers(raw_body);
+      const auto decoded = base64_decode(key_b64);
+      if (decoded.has_value() && !decoded->empty()) {
+        CryptoFinding f;
+        f.asset_id = "PEM-" + label;
+        f.asset_type = CryptoAssetType::RelatedCryptoMaterial;
+        f.name = "Embedded " + label;
+        f.confidence = Confidence::High;
+        f.occurrence.location = loc;
+        f.occurrence.section = detail::find_section_for_offset(binary, pos);
+        f.occurrence.offset = pos;
+        f.occurrence.method = DetectionMethod::EmbeddedKeyMaterial;
+        f.occurrence.confidence = Confidence::High;
+        f.occurrence.context = "Embedded PEM block: " + label;
+        KeyMaterialInfo km;
+        km.format = "PEM";
+        km.label = label;
+        km.type = (label.find("PUBLIC") != std::string::npos) ? "public-key" : "private-key";
+        f.key_material = std::move(km);
+        findings.push_back(std::move(f));
+      }
     }
 
     pos = end_pos + end_marker.size();

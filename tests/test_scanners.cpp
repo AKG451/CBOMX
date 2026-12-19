@@ -8,11 +8,13 @@
 #include "bin_cbom/scanners/symbol_scanner.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <random>
+#include <string_view>
 #include <vector>
 
 using namespace bin_cbom;
@@ -198,4 +200,405 @@ int main(int argc, char** argv) {
   REQUIRE(has_asset(results[0].findings, "AES"));
   REQUIRE(has_asset(results[0].findings, "ML-KEM"));
   REQUIRE(has_asset(results[0].findings, "TLS-1.3"));
+}
+
+namespace {
+
+std::vector<uint8_t> der_tlv(uint8_t tag, std::span<const uint8_t> content) {
+  std::vector<uint8_t> out;
+  out.push_back(tag);
+  if (content.size() < 128) {
+    out.push_back(static_cast<uint8_t>(content.size()));
+  } else if (content.size() <= 255) {
+    out.push_back(0x81);
+    out.push_back(static_cast<uint8_t>(content.size()));
+  } else {
+    out.push_back(0x82);
+    out.push_back(static_cast<uint8_t>((content.size() >> 8) & 0xffU));
+    out.push_back(static_cast<uint8_t>(content.size() & 0xffU));
+  }
+  out.insert(out.end(), content.begin(), content.end());
+  return out;
+}
+
+std::vector<uint8_t> concat_bytes(std::initializer_list<std::vector<uint8_t>> parts) {
+  std::vector<uint8_t> out;
+  for (const auto& p : parts) {
+    out.insert(out.end(), p.begin(), p.end());
+  }
+  return out;
+}
+
+std::vector<uint8_t> make_synthetic_x509_der(std::string_view sig_oid,
+                                           std::string_view pk_oid,
+                                           std::string_view utc_not_before) {
+  const auto ver_int = der_tlv(0x02, std::vector<uint8_t>{0x02});
+  const auto version = der_tlv(0xA0, ver_int);
+  const auto serial = der_tlv(0x02, std::vector<uint8_t>{0x01, 0xAB});
+
+  const auto sig_oid_tlv = OidScanner::encode_der_oid(sig_oid);
+  const auto sig_alg_seq = der_tlv(0x30, sig_oid_tlv);
+
+  const auto cn_oid = OidScanner::encode_der_oid("2.5.4.3");
+  const std::string cn_str = "test.local";
+  const auto cn_val = der_tlv(
+      0x0C, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(cn_str.data()), cn_str.size()));
+  const auto atv = der_tlv(0x30, concat_bytes({cn_oid, cn_val}));
+  const auto rdn = der_tlv(0x31, atv);
+  const auto name_seq = der_tlv(0x30, rdn);
+
+  const auto nb = der_tlv(
+      0x17, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(utc_not_before.data()),
+                                     utc_not_before.size()));
+  const std::string na_str = "300101000000Z";
+  const auto na = der_tlv(
+      0x17, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(na_str.data()), na_str.size()));
+  const auto validity = der_tlv(0x30, concat_bytes({nb, na}));
+
+  const auto pk_oid_tlv = OidScanner::encode_der_oid(pk_oid);
+  const auto pk_alg_seq = der_tlv(0x30, pk_oid_tlv);
+  const auto spk_bits = der_tlv(0x03, std::vector<uint8_t>{0x00, 0x01, 0x02, 0x03});
+  const auto spki = der_tlv(0x30, concat_bytes({pk_alg_seq, spk_bits}));
+
+  const auto tbs =
+      der_tlv(0x30, concat_bytes({version, serial, sig_alg_seq, name_seq, validity, name_seq, spki}));
+  const auto sig_val = der_tlv(0x03, std::vector<uint8_t>{0x00, 0xDE, 0xAD, 0xBE, 0xEF});
+  return der_tlv(0x30, concat_bytes({tbs, sig_alg_seq, sig_val}));
+}
+
+void append_ar_entry(std::vector<uint8_t>& ar, std::string_view name,
+                     std::span<const uint8_t> payload) {
+  char hdr[60];
+  std::memset(hdr, ' ', sizeof(hdr));
+  const size_t nlen = std::min<size_t>(name.size(), 16);
+  std::memcpy(hdr, name.data(), nlen);
+  char field[32];
+  std::snprintf(field, sizeof(field), "%-12d", 0);
+  std::memcpy(hdr + 16, field, 12);
+  std::snprintf(field, sizeof(field), "%-6d", 0);
+  std::memcpy(hdr + 28, field, 6);
+  std::memcpy(hdr + 34, field, 6);
+  std::snprintf(field, sizeof(field), "%-8o", 0100644);
+  std::memcpy(hdr + 40, field, 8);
+  std::snprintf(field, sizeof(field), "%-10zu", payload.size());
+  std::memcpy(hdr + 48, field, 10);
+  hdr[58] = 0x60;
+  hdr[59] = '\n';
+  ar.insert(ar.end(), reinterpret_cast<const uint8_t*>(hdr),
+            reinterpret_cast<const uint8_t*>(hdr) + 60);
+  ar.insert(ar.end(), payload.begin(), payload.end());
+  if ((payload.size() & 1U) != 0) ar.push_back('\n');
+}
+
+void write_u32_be(std::vector<uint8_t>& buf, size_t off, uint32_t v) {
+  buf[off] = static_cast<uint8_t>((v >> 24) & 0xffU);
+  buf[off + 1] = static_cast<uint8_t>((v >> 16) & 0xffU);
+  buf[off + 2] = static_cast<uint8_t>((v >> 8) & 0xffU);
+  buf[off + 3] = static_cast<uint8_t>(v & 0xffU);
+}
+
+void write_u32_le(std::vector<uint8_t>& buf, size_t off, uint32_t v) {
+  buf[off] = static_cast<uint8_t>(v & 0xffU);
+  buf[off + 1] = static_cast<uint8_t>((v >> 8) & 0xffU);
+  buf[off + 2] = static_cast<uint8_t>((v >> 16) & 0xffU);
+  buf[off + 3] = static_cast<uint8_t>((v >> 24) & 0xffU);
+}
+
+}  // namespace
+
+TEST_CASE("BinaryScanner scans .a archives, isolates Fat Mach-O slices, and infers types accurately",
+          "[scanners][archive][macho]") {
+  // 1. Static archive (.a) with ELF .o member (AES S-box) + non-ELF COFF-like member (ML-KEM-768 OID)
+  std::vector<uint8_t> elf_obj(128, 0);
+  elf_obj[0] = 0x7f;
+  elf_obj[1] = 'E';
+  elf_obj[2] = 'L';
+  elf_obj[3] = 'F';
+  elf_obj[4] = 2;
+  elf_obj[5] = 1;
+  elf_obj[6] = 1;
+  elf_obj[16] = 1;   // ET_REL
+  elf_obj[18] = 62;  // EM_X86_64
+  const uint8_t aes_sbox[32] = {0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67,
+                                0x2b, 0xfe, 0xd7, 0xab, 0x76, 0xca, 0x82, 0xc9, 0x7d, 0xfa, 0x59,
+                                0x47, 0xf0, 0xad, 0xd4, 0xa2, 0xaf, 0x9c, 0xa4, 0x72, 0xc0};
+  std::memcpy(elf_obj.data() + 64, aes_sbox, 32);
+
+  std::vector<uint8_t> coff_obj(64, 0);
+  coff_obj[0] = 0x64;
+  coff_obj[1] = 0x86;  // AMD64 COFF magic (non-ELF/PE/Mach-O raw fallback)
+  const auto mlkem_oid = OidScanner::encode_der_oid("2.16.840.1.101.3.4.4.2");
+  std::memcpy(coff_obj.data() + 24, mlkem_oid.data(), mlkem_oid.size());
+
+  std::vector<uint8_t> ar;
+  const char magic[] = "!<arch>\n";
+  ar.insert(ar.end(), magic, magic + 8);
+  append_ar_entry(ar, "aes.o/", elf_obj);
+  append_ar_entry(ar, "kem.obj/", coff_obj);
+
+  BinaryScanner scanner;
+  const auto ar_res = scanner.scan_buffer(ar, "libcrypto_test.a", false);
+  REQUIRE(ar_res.size() == 1);
+  REQUIRE(ar_res[0].format == BinaryFormat::Archive);
+  REQUIRE(ar_res[0].component_type == "library");
+  REQUIRE(has_asset(ar_res[0].findings, "AES"));
+  REQUIRE(has_asset(ar_res[0].findings, "ML-KEM-768"));
+  const bool has_aes_loc = std::any_of(
+      ar_res[0].findings.begin(), ar_res[0].findings.end(), [](const CryptoFinding& f) {
+        return f.asset_id == "AES" && f.occurrence.location == "libcrypto_test.a(aes.o)";
+      });
+  const bool has_kem_loc = std::any_of(
+      ar_res[0].findings.begin(), ar_res[0].findings.end(), [](const CryptoFinding& f) {
+        return f.asset_id == "ML-KEM-768" && f.occurrence.location == "libcrypto_test.a(kem.obj)";
+      });
+  REQUIRE(has_aes_loc);
+  REQUIRE(has_kem_loc);
+
+  // 2. Fat Mach-O slice isolation: slice 0 has NO crypto, slice 1 has AES + ML-KEM-768
+  std::vector<uint8_t> slice0(64, 0);
+  write_u32_le(slice0, 0, 0xFEEDFACF);
+  write_u32_le(slice0, 4, 0x01000007);  // X86_64
+  write_u32_le(slice0, 12, 2);
+
+  std::vector<uint8_t> slice1(128, 0);
+  write_u32_le(slice1, 0, 0xFEEDFACF);
+  write_u32_le(slice1, 4, 0x0100000C);  // ARM64
+  write_u32_le(slice1, 12, 2);
+  std::memcpy(slice1.data() + 40, aes_sbox, 32);
+  std::memcpy(slice1.data() + 80, mlkem_oid.data(), mlkem_oid.size());
+
+  const uint32_t off0 = 48;
+  const uint32_t off1 = off0 + static_cast<uint32_t>(slice0.size());
+  std::vector<uint8_t> fat(off1 + slice1.size(), 0);
+  write_u32_be(fat, 0, 0xCAFEBABEU);
+  write_u32_be(fat, 4, 2);
+  write_u32_be(fat, 8, 0x01000007U);
+  write_u32_be(fat, 16, off0);
+  write_u32_be(fat, 20, static_cast<uint32_t>(slice0.size()));
+  write_u32_be(fat, 28, 0x0100000CU);
+  write_u32_be(fat, 36, off1);
+  write_u32_be(fat, 40, static_cast<uint32_t>(slice1.size()));
+  std::memcpy(fat.data() + off0, slice0.data(), slice0.size());
+  std::memcpy(fat.data() + off1, slice1.data(), slice1.size());
+
+  const auto fat_res = scanner.scan_buffer(fat, "universal_bin", false);
+  REQUIRE(fat_res.size() == 2);
+  REQUIRE(fat_res[0].findings.empty());  // Slice 1 must NOT leak into slice 0!
+  REQUIRE(has_asset(fat_res[1].findings, "AES"));
+  REQUIRE(has_asset(fat_res[1].findings, "ML-KEM-768"));
+
+  // 3. infer_component_type must not misclassify .apk/.arm/.app as "library"
+  REQUIRE(scanner.scan_buffer(elf_obj, "mobile.apk", false)[0].component_type == "application");
+  REQUIRE(scanner.scan_buffer(elf_obj, "firmware.arm", false)[0].component_type == "application");
+  REQUIRE(scanner.scan_buffer(elf_obj, "bundle.app", false)[0].component_type == "application");
+  REQUIRE(scanner.scan_buffer(elf_obj, "libfoo.a", false)[0].component_type == "library");
+  REQUIRE(scanner.scan_buffer(elf_obj, "libfoo.so.3", false)[0].component_type == "library");
+}
+
+TEST_CASE("OidScanner detects 5-byte DER OIDs and VLQ-encoded arcs", "[scanners][oid]") {
+  const auto ed25519 = OidScanner::encode_der_oid("1.3.101.112");
+  const auto ed448 = OidScanner::encode_der_oid("1.3.101.113");
+  const auto x25519 = OidScanner::encode_der_oid("1.3.101.110");
+  const auto x448 = OidScanner::encode_der_oid("1.3.101.111");
+
+  REQUIRE(ed25519 == std::vector<uint8_t>{0x06, 0x03, 0x2b, 0x65, 0x70});
+  REQUIRE(ed448.size() == 5);
+  REQUIRE(x25519.size() == 5);
+  REQUIRE(x448.size() == 5);
+
+  // VLQ multi-byte arc check
+  const auto vlq_large = OidScanner::encode_der_oid("1.2.16384");
+  REQUIRE(vlq_large == std::vector<uint8_t>{0x06, 0x04, 0x2a, 0x81, 0x80, 0x00});
+  REQUIRE(OidScanner::encode_der_oid("3.1.2").empty());  // Invalid root arc > 2
+
+  std::vector<uint8_t> buf(64, 0xCC);
+  std::memcpy(buf.data() + 2, ed25519.data(), ed25519.size());
+  std::memcpy(buf.data() + 12, ed448.data(), ed448.size());
+  std::memcpy(buf.data() + 22, x25519.data(), x25519.size());
+  std::memcpy(buf.data() + 32, x448.data(), x448.size());
+
+  OidScanner scanner;
+  const auto findings = scanner.scan(buf, nullptr, "ed_x.bin");
+  REQUIRE(has_asset(findings, "Ed25519"));
+  REQUIRE(has_asset(findings, "Ed448"));
+  REQUIRE(has_asset(findings, "X25519"));
+  REQUIRE(has_asset(findings, "X448"));
+}
+
+TEST_CASE("SymbolScanner detects OpenSSL 3.x, libgcrypt, Nettle, Go, Rust and maps section by format",
+          "[scanners][symbol][ecosystems]") {
+  ParsedBinary bin;
+  bin.path = "polyglot";
+  bin.format = BinaryFormat::Pe;
+  bin.symbols = {
+      {"PEM_write_bio_RSA_PUBKEY", "", "", 0x10, 0, true, false},
+      {"EVP_DigestSign", "", "", 0x20, 0, true, false},
+      {"EVP_KDF_CTX_new", "", "", 0x30, 0, true, false},
+      {"SSL_CTX_new", "", "", 0x40, 0, true, false},
+      {"gcry_cipher_open", "", "libgcrypt.so", 0x50, 0, true, false},
+      {"nettle_aes128_set_encrypt_key", "", "libnettle.so", 0x60, 0, true, false},
+      {"crypto/mlkem.GenerateKey768", "", "", 0x70, 0, false, true},
+      {"ring::aead", "", "", 0x80, 0, false, false},
+      {"rustls::ClientConfig", "", "", 0x90, 0, false, false},
+      {"pqcrypto_mlkem", "", "", 0xA0, 0, false, false},
+      {"helper_0x4480_init", "", "", 0xB0, 0, false, false},  // Must NOT false-match X448
+      {"X448_derive", "", "", 0xC0, 0, false, false},
+  };
+
+  SymbolScanner scanner;
+  const auto pe_findings = scanner.scan(bin);
+  REQUIRE(has_asset(pe_findings, "RSA"));
+  REQUIRE(has_asset(pe_findings, "HKDF"));
+  REQUIRE(has_asset(pe_findings, "TLS"));
+  REQUIRE(has_asset(pe_findings, "TLS-1.3"));
+  REQUIRE(has_asset(pe_findings, "AES"));
+  REQUIRE(has_asset(pe_findings, "ML-KEM-768"));
+  REQUIRE(has_asset(pe_findings, "AES-256-GCM"));
+  REQUIRE(has_asset(pe_findings, "ML-KEM"));
+  REQUIRE(has_asset(pe_findings, "X448"));
+
+  // SSL_CTX_new -> asset_id == "TLS", name == "TLS" (never "TLS 1.2")
+  auto ssl_ctx_it = std::find_if(pe_findings.begin(), pe_findings.end(), [](const CryptoFinding& f) {
+    return f.occurrence.symbol == "SSL_CTX_new";
+  });
+  REQUIRE(ssl_ctx_it != pe_findings.end());
+  REQUIRE(ssl_ctx_it->asset_type == CryptoAssetType::Protocol);
+  REQUIRE(ssl_ctx_it->asset_id == "TLS");
+  REQUIRE(ssl_ctx_it->name == "TLS");
+
+  // rustls::ClientConfig -> asset_id == "TLS-1.3", name == "TLS 1.3"
+  auto rustls_it = std::find_if(pe_findings.begin(), pe_findings.end(), [](const CryptoFinding& f) {
+    return f.occurrence.symbol == "rustls::ClientConfig";
+  });
+  REQUIRE(rustls_it != pe_findings.end());
+  REQUIRE(rustls_it->asset_type == CryptoAssetType::Protocol);
+  REQUIRE(rustls_it->asset_id == "TLS-1.3");
+  REQUIRE(rustls_it->name == "TLS 1.3");
+
+  // Ensure helper_0x4480_init did NOT trigger X448 and no SymbolScanner finding claims "TLS 1.2"
+  for (const auto& f : pe_findings) {
+    REQUIRE(f.occurrence.symbol != "helper_0x4480_init");
+    REQUIRE(f.name != "TLS 1.2");
+    REQUIRE(f.occurrence.section == "IAT/EAT");
+  }
+
+  bin.format = BinaryFormat::MachO;
+  const auto macho_findings = scanner.scan(bin);
+  REQUIRE(!macho_findings.empty());
+  REQUIRE(macho_findings[0].occurrence.section == "LC_SYMTAB");
+}
+
+TEST_CASE("ConstantScanner detects P-384, P-521, SHA-384/512 IVs, and ML-DSA std zetas with zero FP",
+          "[scanners][constant][pqc]") {
+  ConstantScanner scanner;
+
+  const std::vector<uint8_t> zeros(65536, 0x00);
+  const std::vector<uint8_t> ones(65536, 0xFF);
+  REQUIRE(scanner.scan(zeros, nullptr, "zero.bin").empty());
+  REQUIRE(scanner.scan(ones, nullptr, "ones.bin").empty());
+
+  std::vector<uint8_t> blob(512, 0);
+  // P-384 prime BE (48 bytes) @ 0
+  const uint8_t p384_be[48] = {
+      0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+      0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+      0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe, 0xff, 0xff, 0xff, 0xff,
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff};
+  std::memcpy(blob.data() + 0, p384_be, 48);
+
+  // P-521 prime BE (66 bytes) @ 64
+  std::vector<uint8_t> p521_be(66, 0xff);
+  p521_be[0] = 0x01;
+  std::memcpy(blob.data() + 64, p521_be.data(), 66);
+
+  // SHA-384 IV (first 4 64-bit words LE) @ 144 -> wait, requires full 8 words!
+  const uint64_t sha384_iv[8] = {0xcbbb9d5dc1059ed8ULL, 0x629a292a367cd507ULL,
+                                 0x9159015a3070dd17ULL, 0x152fecd8f70e5939ULL,
+                                 0x67332667ffc00b31ULL, 0x8eb44a8768581511ULL,
+                                 0xdb0c2e0d64f98fa7ULL, 0x47b5481dbefa4fa4ULL};
+  std::memcpy(blob.data() + 144, sha384_iv, sizeof(sha384_iv));
+
+  // SHA-512 IV (8 words LE) @ 224
+  const uint64_t sha512_iv[8] = {0x6a09e667f3bcc908ULL, 0xbb67ae8584caa73bULL,
+                                 0x3c6ef372fe94f82bULL, 0xa54ff53a5f1d36f1ULL,
+                                 0x510e527fade682d1ULL, 0x9b05688c2b3e6c1fULL,
+                                 0x1f83d9abfb41bd6bULL, 0x5be0cd19137e2179ULL};
+  std::memcpy(blob.data() + 224, sha512_iv, sizeof(sha512_iv));
+
+  // ML-DSA standard-domain zetas (q=8380417) @ 320
+  const uint32_t mldsa_std[7] = {4808194U, 3765607U, 3761513U, 5178923U,
+                                 5496691U, 5234739U, 5178987U};
+  std::memcpy(blob.data() + 320, mldsa_std, sizeof(mldsa_std));
+
+  const auto findings = scanner.scan(blob, nullptr, "constants.bin");
+  REQUIRE(has_asset(findings, "ECDSA-P384"));
+  REQUIRE(has_asset(findings, "ECDSA-P521"));
+  REQUIRE(has_asset(findings, "SHA-384"));
+  REQUIRE(has_asset(findings, "SHA-512"));
+  REQUIRE(has_asset(findings, "ML-DSA"));
+}
+
+TEST_CASE("CertScanner handles malformed UTCTime safely, populates OIDs & Ed25519/Ed448 bits, and rejects invalid PEM base64",
+          "[scanners][cert]") {
+  // 1. Malformed non-digit UTCTime must NOT throw, plus Ed25519 OID + 256 bits
+  const auto ed25519_der = make_synthetic_x509_der("1.3.101.112", "1.3.101.112", "XXYYZZ120000Z");
+  std::optional<CertificateInfo> cert1;
+  REQUIRE_NOTHROW(cert1 = CertScanner::parse_x509_der(ed25519_der));
+  REQUIRE(cert1.has_value());
+  REQUIRE(cert1->signature_algorithm_oid == "1.3.101.112");
+  REQUIRE(cert1->public_key_oid == "1.3.101.112");
+  REQUIRE(cert1->public_key_algorithm == "Ed25519");
+  REQUIRE(cert1->public_key_bits == 256);
+  REQUIRE(cert1->not_before == "XXYYZZ120000Z");
+
+  // 2. Ed448 certificate -> public_key_bits == 448
+  const auto ed448_der = make_synthetic_x509_der("1.3.101.113", "1.3.101.113", "250101000000Z");
+  const auto cert2 = CertScanner::parse_x509_der(ed448_der);
+  REQUIRE(cert2.has_value());
+  REQUIRE(cert2->signature_algorithm_oid == "1.3.101.113");
+  REQUIRE(cert2->public_key_oid == "1.3.101.113");
+  REQUIRE(cert2->public_key_algorithm == "Ed448");
+  REQUIRE(cert2->public_key_bits == 448);
+
+  // 3. Invalid PEM base64 body rejection
+  REQUIRE_FALSE(CertScanner::base64_decode("@@@@invalid!").has_value());
+  REQUIRE_FALSE(CertScanner::base64_decode("QUJD=RA==").has_value());
+  const std::string bad_pem =
+      "-----BEGIN RSA PRIVATE KEY-----\n@@@@invalid_base64!\n-----END RSA PRIVATE KEY-----\n";
+  CertScanner scanner;
+  const auto pem_res = scanner.scan(
+      std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(bad_pem.data()), bad_pem.size()),
+      nullptr, "bad.pem");
+  REQUIRE(pem_res.empty());
+}
+
+TEST_CASE("ProtocolScanner detects weak TLS suites and PQC hybrid suites in a single pass",
+          "[scanners][protocol]") {
+  const std::string text =
+      "client supports TLSv1.0 and TLS_RSA_WITH_RC4_128_SHA plus SecP256r1MLKEM768 and "
+      "X25519Kyber768Draft00";
+  ProtocolScanner scanner;
+  const auto findings = scanner.scan(
+      std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(text.data()), text.size()),
+      nullptr, "proto.bin");
+
+  REQUIRE(has_asset(findings, "TLS-1.0"));
+  REQUIRE(has_asset(findings, "TLS-1.2"));
+  REQUIRE(has_asset(findings, "TLS-1.3-PQC"));
+
+  const bool has_rc4_suite = std::any_of(findings.begin(), findings.end(), [](const CryptoFinding& f) {
+    return std::find(f.cipher_suites.begin(), f.cipher_suites.end(),
+                     "TLS_RSA_WITH_RC4_128_SHA") != f.cipher_suites.end();
+  });
+  const bool has_secp_pqc = std::any_of(findings.begin(), findings.end(), [](const CryptoFinding& f) {
+    return std::find(f.cipher_suites.begin(), f.cipher_suites.end(),
+                     "SecP256r1MLKEM768") != f.cipher_suites.end();
+  });
+  const bool has_kyber_draft = std::any_of(findings.begin(), findings.end(), [](const CryptoFinding& f) {
+    return std::find(f.cipher_suites.begin(), f.cipher_suites.end(),
+                     "X25519Kyber768Draft00") != f.cipher_suites.end();
+  });
+  REQUIRE(has_rc4_suite);
+  REQUIRE(has_secp_pqc);
+  REQUIRE(has_kyber_draft);
 }

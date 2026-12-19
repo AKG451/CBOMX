@@ -23,7 +23,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build nlohmann-json3-dev \
-            zlib1g-dev libzstd-dev liblzma-dev libzip-dev catch2 squashfs-tools
+            zlib1g-dev libzstd-dev liblzma-dev catch2
 
       - name: Configure
         env:
@@ -38,3 +38,10 @@ jobs:
 
       - name: Run tests
         run: ctest --test-dir build --output-on-failure
+
+      - name: CLI and action.yml smoke check
+        run: |
+          ./build/bin-cbom --version
+          ./build/bin-cbom scan ./build/bin-cbom --spec 1.7 --format summary --sarif /tmp/smoke.sarif
+          test -s /tmp/smoke.sarif
+          python3 -c "import yaml; d = yaml.safe_load(open('action.yml')); assert d['runs']['using'] == 'composite'"

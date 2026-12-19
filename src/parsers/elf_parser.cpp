@@ -37,6 +37,7 @@ constexpr uint32_t SHT_SYMTAB = 2;
 constexpr uint32_t SHT_STRTAB = 3;
 constexpr uint32_t SHT_DYNAMIC = 6;
 constexpr uint32_t SHT_NOTE = 7;
+constexpr uint32_t SHT_NOBITS = 8;
 constexpr uint32_t SHT_DYNSYM = 11;
 
 // Section flags
@@ -88,8 +89,8 @@ std::optional<uint64_t> vaddr_to_offset(uint64_t vaddr, const std::vector<LoadSe
     }
   }
   for (const auto& sec : sections) {
-    if (sec.virtual_address != 0 && sec.size > 0 && vaddr >= sec.virtual_address &&
-        (vaddr - sec.virtual_address) < sec.size) {
+    if (sec.has_file_data && sec.virtual_address != 0 && sec.size > 0 &&
+        vaddr >= sec.virtual_address && (vaddr - sec.virtual_address) < sec.size) {
       return sec.file_offset + (vaddr - sec.virtual_address);
     }
   }
@@ -156,9 +157,12 @@ std::optional<ParsedBinary> ElfParser::parse(std::span<const uint8_t> data,
   std::vector<LoadSegment> load_segments;
   std::optional<std::pair<uint64_t, uint64_t>> pt_dynamic;
   const uint16_t min_phent = is64 ? 56 : 32;
-  if (e_phoff > 0 && e_phnum > 0 && e_phentsize >= min_phent && e_phnum < 4096) {
+  if (e_phoff > 0 && e_phoff <= data.size() && e_phnum > 0 && e_phentsize >= min_phent &&
+      e_phnum < 4096) {
     for (uint16_t i = 0; i < e_phnum; ++i) {
-      const size_t off = static_cast<size_t>(e_phoff) + static_cast<size_t>(i) * e_phentsize;
+      const uint64_t rel = static_cast<uint64_t>(i) * e_phentsize;
+      if (rel > data.size() - e_phoff) break;
+      const size_t off = static_cast<size_t>(e_phoff + rel);
       if (!reader.in_bounds(off, min_phent)) break;
       const uint32_t p_type = reader.read_u32(off).value_or(0);
       uint64_t p_offset = 0, p_vaddr = 0, p_filesz = 0, p_memsz = 0;
@@ -195,10 +199,13 @@ std::optional<ParsedBinary> ElfParser::parse(std::span<const uint8_t> data,
   std::vector<RawShdr> raw_sections;
 
   const uint16_t min_shent = is64 ? 64 : 40;
-  if (e_shoff > 0 && e_shnum > 0 && e_shentsize >= min_shent && e_shnum < 16384) {
+  if (e_shoff > 0 && e_shoff <= data.size() && e_shnum > 0 && e_shentsize >= min_shent &&
+      e_shnum < 16384) {
     raw_sections.reserve(e_shnum);
     for (uint16_t i = 0; i < e_shnum; ++i) {
-      const size_t off = static_cast<size_t>(e_shoff) + static_cast<size_t>(i) * e_shentsize;
+      const uint64_t rel = static_cast<uint64_t>(i) * e_shentsize;
+      if (rel > data.size() - e_shoff) break;
+      const size_t off = static_cast<size_t>(e_shoff + rel);
       if (!reader.in_bounds(off, min_shent)) break;
       RawShdr sh;
       sh.sh_name = reader.read_u32(off).value_or(0);
@@ -247,6 +254,7 @@ std::optional<ParsedBinary> ElfParser::parse(std::span<const uint8_t> data,
     info.executable = (sh.sh_flags & SHF_EXECINSTR) != 0;
     info.writable = (sh.sh_flags & SHF_WRITE) != 0;
     info.readable = (sh.sh_flags & SHF_ALLOC) != 0 || !info.name.empty();
+    info.has_file_data = (sh.sh_type != SHT_NOBITS);
     bin.sections.push_back(info);
 
     if (sh.sh_type == SHT_SYMTAB) {

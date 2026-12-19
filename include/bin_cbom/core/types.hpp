@@ -81,6 +81,7 @@ struct SectionInfo {
   bool executable = false;
   bool readable = true;
   bool writable = false;
+  bool has_file_data = true;
 };
 
 struct SymbolInfo {
@@ -110,6 +111,8 @@ struct ParsedBinary {
   std::string build_id;
   std::string sha256;
   uint64_t file_size = 0;
+  uint64_t slice_offset = 0;
+  uint64_t slice_size = 0;
 
   std::vector<SectionInfo> sections;
   std::vector<SymbolInfo> symbols;
@@ -127,7 +130,7 @@ struct CryptoAlgorithmInfo {
   std::string mode;                    // gcm, cbc, ctr, ecb, xts, ccm, ...
   std::string padding;                 // pkcs7, oaep, pss, ...
   std::string curve;                   // secp256r1, edwards25519, ...
-  std::vector<std::string> functions;  // keygen, encrypt, decrypt, sign, verify, digest, tag, encapsulate, decapsulate, derive
+  std::vector<std::string> functions;  // keygen, encrypt, decrypt, sign, verify, digest, tag, encapsulate, decapsulate, keyderive
   int classical_security_bits = 0;
   int nist_quantum_level = 0;          // 0 = broken by Shor's or classically broken; 1..5 = NIST PQC security category
   std::string primary_oid;
@@ -144,7 +147,9 @@ struct CertificateInfo {
   std::string not_before;
   std::string not_after;
   std::string signature_algorithm;
+  std::string signature_algorithm_oid;
   std::string public_key_algorithm;
+  std::string public_key_oid;
   int public_key_bits = 0;
   std::string sha256_fingerprint;
 };

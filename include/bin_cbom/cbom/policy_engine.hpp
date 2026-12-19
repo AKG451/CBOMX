@@ -22,7 +22,7 @@ enum class PolicySeverity {
 };
 
 struct PolicyViolation {
-  std::string rule_id;       // e.g., "EO14412-PQC-001", "RBI-QSAFE-002", "NIST-DEP-001"
+  std::string rule_id;       // e.g., "EO14412-CNSA2-001", "RBI-QSAFE-001", "CRYPTO-DEPRECATED-001"
   PolicySeverity severity = PolicySeverity::Warning;
   std::string asset_name;
   std::string asset_ref;
@@ -34,12 +34,16 @@ struct PolicyReport {
   PolicyProfile profile = PolicyProfile::All;
   size_t total_crypto_assets = 0;
   size_t quantum_safe_assets = 0;
+  size_t transition_assets = 0;
   size_t quantum_vulnerable_assets = 0;
   size_t deprecated_broken_assets = 0;
+  size_t embedded_private_keys = 0;
   bool pqc_algorithms_present = false;
   std::vector<PolicyViolation> violations;
 
-  bool has_broken() const noexcept { return deprecated_broken_assets > 0; }
+  bool has_broken() const noexcept {
+    return deprecated_broken_assets > 0 || embedded_private_keys > 0;
+  }
   bool has_quantum_vulnerable() const noexcept { return quantum_vulnerable_assets > 0; }
 };
 
@@ -51,6 +55,8 @@ class PolicyEngine {
 
   static std::string format_summary(const CbomDocument& doc, const PolicyReport& policy);
   static nlohmann::json to_json(const PolicyReport& policy);
+  static nlohmann::json to_sarif(const CbomDocument& doc, const PolicyReport& policy);
+  static nlohmann::json to_sarif(const nlohmann::json& cbom_json, const PolicyReport& policy);
 };
 
 }  // namespace bin_cbom

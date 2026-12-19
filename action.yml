@@ -1,0 +1,161 @@
+name: 'bin-cbom Cryptographic BOM Scanner'
+description: 'Zero-friction binary, static-library, container, and firmware CBOM generator (CycloneDX 1.7/2.0, EO 14412 / CNSA 2.0, RBI Q-SAFE, SARIF 2.1.0)'
+
+inputs:
+  target:
+    description: 'Path to binary, static library (.a), directory, Docker/OCI tar, or firmware blob'
+    required: true
+  spec:
+    description: 'CycloneDX specification version (1.6, 1.7, or experimental 2.0)'
+    required: false
+    default: '1.7'
+  policy:
+    description: 'Compliance policy profile (none, eo-14412, rbi-qsafe, all)'
+    required: false
+    default: 'all'
+  format:
+    description: 'Primary output format (cyclonedx, summary, both, sarif)'
+    required: false
+    default: 'cyclonedx'
+  output:
+    description: 'Output file path for primary CBOM/SARIF output'
+    required: false
+    default: 'cbom.json'
+  sarif:
+    description: 'Optional file path to additionally write SARIF 2.1.0 findings'
+    required: false
+    default: ''
+  fail-on-broken:
+    description: 'Fail with exit code 2 if broken/deprecated crypto or embedded private key is detected'
+    required: false
+    default: 'false'
+  fail-on-quantum-vulnerable:
+    description: 'Fail with exit code 3 if Shor-vulnerable asymmetric crypto is detected'
+    required: false
+    default: 'false'
+  raw:
+    description: 'Force raw firmware/blob constant and OID scanning fallback'
+    required: false
+    default: 'false'
+  threads:
+    description: 'Number of worker threads for directory/container scans'
+    required: false
+    default: ''
+  extra-args:
+    description: 'Additional CLI arguments passed to bin-cbom scan'
+    required: false
+    default: ''
+
+outputs:
+  cbom-path:
+    description: 'Path to generated CBOM file (when output is set and format is cyclonedx/both)'
+    value: ${{ steps.run-scan.outputs.cbom-path }}
+  sarif-path:
+    description: 'Path to generated SARIF 2.1.0 file'
+    value: ${{ steps.run-scan.outputs.sarif-path }}
+  exit-code:
+    description: 'Exit code returned by bin-cbom'
+    value: ${{ steps.run-scan.outputs.exit-code }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Cache bin-cbom binary
+      id: cache-bin-cbom
+      uses: actions/cache@v4
+      with:
+        path: ${{ github.action_path }}/.bin-cbom-cache
+        key: bin-cbom-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('{0}/CMakeLists.txt', github.action_path), format('{0}/src/**', github.action_path), format('{0}/include/**', github.action_path)) }}
+
+    - name: Build bin-cbom on cache miss
+      if: steps.cache-bin-cbom.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [[ "${{ runner.os }}" == "Linux" ]]; then
+          if ! command -v cmake >/dev/null 2>&1 || [ ! -f /usr/include/nlohmann/json.hpp ]; then
+            sudo apt-get update
+            sudo apt-get install -y cmake ninja-build nlohmann-json3-dev zlib1g-dev libzstd-dev liblzma-dev
+          fi
+        elif [[ "${{ runner.os }}" == "macOS" ]]; then
+          brew install cmake nlohmann-json zstd xz || true
+        fi
+
+        BUILD_DIR="${{ runner.temp }}/bin-cbom-build"
+        cmake -S "${{ github.action_path }}" -B "$BUILD_DIR" \
+          -DCMAKE_BUILD_TYPE=Release \
+          -DBIN_CBOM_BUILD_TESTS=OFF
+        JOBS="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)"
+        cmake --build "$BUILD_DIR" -j"$JOBS"
+        mkdir -p "${{ github.action_path }}/.bin-cbom-cache"
+        cp "$BUILD_DIR/bin-cbom" "${{ github.action_path }}/.bin-cbom-cache/bin-cbom"
+        chmod +x "${{ github.action_path }}/.bin-cbom-cache/bin-cbom"
+
+    - name: Run bin-cbom scan
+      id: run-scan
+      shell: bash
+      env:
+        INPUT_TARGET: ${{ inputs.target }}
+        INPUT_SPEC: ${{ inputs.spec }}
+        INPUT_POLICY: ${{ inputs.policy }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_OUTPUT: ${{ inputs.output }}
+        INPUT_SARIF: ${{ inputs.sarif }}
+        INPUT_FAIL_BROKEN: ${{ inputs.fail-on-broken }}
+        INPUT_FAIL_QV: ${{ inputs.fail-on-quantum-vulnerable }}
+        INPUT_RAW: ${{ inputs.raw }}
+        INPUT_THREADS: ${{ inputs.threads }}
+        INPUT_EXTRA_ARGS: ${{ inputs.extra-args }}
+      run: |
+        set -euo pipefail
+        BIN="${{ github.action_path }}/.bin-cbom-cache/bin-cbom"
+        ARGS=(
+          "--spec" "$INPUT_SPEC"
+          "--policy" "$INPUT_POLICY"
+          "--format" "$INPUT_FORMAT"
+        )
+        if [[ -n "$INPUT_OUTPUT" ]]; then
+          ARGS+=("-o" "$INPUT_OUTPUT")
+        fi
+        if [[ -n "$INPUT_SARIF" ]]; then
+          ARGS+=("--sarif" "$INPUT_SARIF")
+        fi
+        if [[ "$INPUT_FAIL_BROKEN" == "true" ]]; then
+          ARGS+=("--fail-on-broken")
+        fi
+        if [[ "$INPUT_FAIL_QV" == "true" ]]; then
+          ARGS+=("--fail-on-quantum-vulnerable")
+        fi
+        if [[ "$INPUT_RAW" == "true" ]]; then
+          ARGS+=("--raw")
+        fi
+        if [[ -n "$INPUT_THREADS" ]]; then
+          ARGS+=("--threads" "$INPUT_THREADS")
+        fi
+        if [[ -n "$INPUT_EXTRA_ARGS" ]]; then
+          # shellcheck disable=SC2206
+          EXTRA=($INPUT_EXTRA_ARGS)
+          ARGS+=("${EXTRA[@]}")
+        fi
+
+        set +e
+        "$BIN" scan "$INPUT_TARGET" "${ARGS[@]}"
+        RC=$?
+        set -e
+
+        CBOM_PATH=""
+        if [[ "$INPUT_FORMAT" == "cyclonedx" || "$INPUT_FORMAT" == "both" ]]; then
+          CBOM_PATH="$INPUT_OUTPUT"
+        fi
+        SARIF_PATH="$INPUT_SARIF"
+        if [[ -z "$SARIF_PATH" && "$INPUT_FORMAT" == "sarif" ]]; then
+          SARIF_PATH="$INPUT_OUTPUT"
+        fi
+
+        {
+          echo "cbom-path=$CBOM_PATH"
+          echo "sarif-path=$SARIF_PATH"
+          echo "exit-code=$RC"
+        } >> "$GITHUB_OUTPUT"
+
+        exit "$RC"

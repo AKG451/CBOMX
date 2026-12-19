@@ -13,7 +13,11 @@
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
+#include <string_view>
 #include <zlib.h>
+#ifdef BIN_CBOM_HAS_ZSTD
+#include <zstd.h>
+#endif
 
 using namespace bin_cbom;
 
@@ -274,4 +278,426 @@ TEST_CASE("TargetScanner scans directories with multiple threads", "[containers]
   std::filesystem::remove_all(tmp);
 
   REQUIRE(rep.artifacts.size() == 2);
+}
+
+namespace {
+
+void write_le16(std::vector<uint8_t>& buf, size_t off, uint16_t v) {
+  buf[off] = static_cast<uint8_t>(v & 0xffU);
+  buf[off + 1] = static_cast<uint8_t>((v >> 8) & 0xffU);
+}
+
+void write_le32(std::vector<uint8_t>& buf, size_t off, uint32_t v) {
+  buf[off] = static_cast<uint8_t>(v & 0xffU);
+  buf[off + 1] = static_cast<uint8_t>((v >> 8) & 0xffU);
+  buf[off + 2] = static_cast<uint8_t>((v >> 16) & 0xffU);
+  buf[off + 3] = static_cast<uint8_t>((v >> 24) & 0xffU);
+}
+
+void write_le64(std::vector<uint8_t>& buf, size_t off, uint64_t v) {
+  for (size_t i = 0; i < 8; ++i) {
+    buf[off + i] = static_cast<uint8_t>((v >> (i * 8)) & 0xffULL);
+  }
+}
+
+std::vector<uint8_t> zlib_compress(std::span<const uint8_t> input) {
+  z_stream zs{};
+  REQUIRE(deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, MAX_WBITS, 8,
+                       Z_DEFAULT_STRATEGY) == Z_OK);
+  zs.next_in = const_cast<Bytef*>(input.data());
+  zs.avail_in = static_cast<uInt>(input.size());
+  std::vector<uint8_t> out;
+  uint8_t buf[16384];
+  int ret = Z_OK;
+  do {
+    zs.next_out = buf;
+    zs.avail_out = sizeof(buf);
+    ret = deflate(&zs, Z_FINISH);
+    out.insert(out.end(), buf, buf + (sizeof(buf) - zs.avail_out));
+  } while (ret == Z_OK);
+  deflateEnd(&zs);
+  return out;
+}
+
+std::vector<uint8_t> make_synthetic_squashfs_v4(std::span<const uint8_t> file_payload,
+                                                bool compress_zlib,
+                                                bool cyclic_dir = false) {
+  // Layout:
+  // [0..95]   : SquashFS v4 LE superblock (96 bytes)
+  // [96..]    : File data block (compressed or raw)
+  // [inode_table_start..] : Inode metadata block (root dir inode + file inode)
+  // [dir_table_start..]   : Directory metadata block
+  std::vector<uint8_t> img(96, 0);
+
+  const std::vector<uint8_t> data_block =
+      compress_zlib ? zlib_compress(file_payload)
+                    : std::vector<uint8_t>(file_payload.begin(), file_payload.end());
+  const uint64_t blocks_start = 96;
+  img.insert(img.end(), data_block.begin(), data_block.end());
+
+  const uint64_t inode_table_start = img.size();
+  // Build uncompressed inode block: root dir inode (32B) + regular file inode (36B)
+  const uint16_t entry_type = cyclic_dir ? 1 : 2;  // 1=DIR (cyclic), 2=FILE
+  const uint16_t entry_off = cyclic_dir ? 0 : 32;
+  const std::string fname = "app.elf";
+  const size_t dir_bytes = 12 + 8 + fname.size();
+
+  std::vector<uint8_t> inode_raw(68, 0);
+  // Root DIR inode @ 0
+  write_le16(inode_raw, 0, 1);  // SQFS_INODE_DIR
+  write_le32(inode_raw, 16, 0); // dir_block_start = 0
+  write_le16(inode_raw, 24, static_cast<uint16_t>(dir_bytes + 3));
+  write_le16(inode_raw, 26, 0); // dir_off = 0
+
+  // Regular FILE inode @ 32
+  write_le16(inode_raw, 32 + 0, 2);  // SQFS_INODE_FILE
+  write_le32(inode_raw, 32 + 16, static_cast<uint32_t>(blocks_start));
+  write_le32(inode_raw, 32 + 20, 0xFFFFFFFFU);  // SQFS_NO_FRAGMENT
+  write_le32(inode_raw, 32 + 24, 0);
+  write_le32(inode_raw, 32 + 28, static_cast<uint32_t>(file_payload.size()));
+  const uint32_t bval =
+      static_cast<uint32_t>(data_block.size()) | (compress_zlib ? 0U : 0x01000000U);
+  write_le32(inode_raw, 32 + 32, bval);
+
+  const std::vector<uint8_t> inode_blk = compress_zlib ? zlib_compress(inode_raw) : inode_raw;
+  const uint16_t inode_hdr =
+      static_cast<uint16_t>(inode_blk.size()) | (compress_zlib ? 0U : 0x8000U);
+  img.push_back(static_cast<uint8_t>(inode_hdr & 0xffU));
+  img.push_back(static_cast<uint8_t>((inode_hdr >> 8) & 0xffU));
+  img.insert(img.end(), inode_blk.begin(), inode_blk.end());
+
+  const uint64_t dir_table_start = img.size();
+  std::vector<uint8_t> dir_raw(dir_bytes, 0);
+  write_le32(dir_raw, 0, 0);   // count - 1 = 0 (1 entry)
+  write_le32(dir_raw, 4, 0);   // entry_inode_block = 0
+  write_le32(dir_raw, 8, 2);   // inode_number
+  write_le16(dir_raw, 12, entry_off);
+  write_le16(dir_raw, 16, entry_type);
+  write_le16(dir_raw, 18, static_cast<uint16_t>(fname.size() - 1));
+  std::memcpy(dir_raw.data() + 20, fname.data(), fname.size());
+
+  const std::vector<uint8_t> dir_blk = compress_zlib ? zlib_compress(dir_raw) : dir_raw;
+  const uint16_t dir_hdr =
+      static_cast<uint16_t>(dir_blk.size()) | (compress_zlib ? 0U : 0x8000U);
+  img.push_back(static_cast<uint8_t>(dir_hdr & 0xffU));
+  img.push_back(static_cast<uint8_t>((dir_hdr >> 8) & 0xffU));
+  img.insert(img.end(), dir_blk.begin(), dir_blk.end());
+
+  // Fill superblock
+  write_le32(img, 0, 0x73717368U);  // "hsqs"
+  write_le32(img, 4, 2);            // inodes
+  write_le32(img, 12, 4096);        // block_size
+  write_le32(img, 16, 0);           // fragments
+  write_le16(img, 20, 1);           // SQFS_COMP_GZIP
+  write_le16(img, 22, 12);          // block_log (1 << 12 = 4096)
+  write_le16(img, 28, 4);           // s_major = 4
+  write_le64(img, 32, 0);           // root_inode = (0 << 16) | 0
+  write_le64(img, 40, img.size());  // bytes_used
+  write_le64(img, 64, inode_table_start);
+  write_le64(img, 72, dir_table_start);
+  write_le64(img, 80, 0xFFFFFFFFFFFFFFFFULL);
+  return img;
+}
+
+std::vector<uint8_t> make_bounded_elf_with_crypto() {
+  // Valid ELF64 with 1 PT_LOAD header covering [0..256) so compute_elf_extent returns 256
+  std::vector<uint8_t> elf(256, 0);
+  elf[0] = 0x7f;
+  elf[1] = 'E';
+  elf[2] = 'L';
+  elf[3] = 'F';
+  elf[4] = 2;
+  elf[5] = 1;
+  elf[6] = 1;
+  write_le16(elf, 16, 2);    // ET_EXEC
+  write_le16(elf, 18, 62);   // EM_X86_64
+  write_le32(elf, 20, 1);
+  write_le64(elf, 32, 64);   // e_phoff = 64
+  write_le16(elf, 52, 64);   // e_ehsize
+  write_le16(elf, 54, 56);   // e_phentsize
+  write_le16(elf, 56, 1);    // e_phnum = 1
+  // PT_LOAD @ 64
+  write_le32(elf, 64 + 0, 1);    // p_type = PT_LOAD
+  write_le64(elf, 64 + 8, 0);    // p_offset = 0
+  write_le64(elf, 64 + 32, 256); // p_filesz = 256
+  write_le64(elf, 64 + 40, 256); // p_memsz = 256
+
+  const uint8_t aes_sbox[32] = {0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67,
+                                0x2b, 0xfe, 0xd7, 0xab, 0x76, 0xca, 0x82, 0xc9, 0x7d, 0xfa, 0x59,
+                                0x47, 0xf0, 0xad, 0xd4, 0xa2, 0xaf, 0x9c, 0xa4, 0x72, 0xc0};
+  std::memcpy(elf.data() + 128, aes_sbox, 32);
+  const auto mlkem_oid = OidScanner::encode_der_oid("2.16.840.1.101.3.4.4.2");
+  std::memcpy(elf.data() + 176, mlkem_oid.data(), mlkem_oid.size());
+  return elf;
+}
+
+}  // namespace
+
+TEST_CASE("ArchiveReader walk_tar zero-copy, truncation reporting, and Zstd trailing garbage",
+          "[containers][archive][walk_tar]") {
+  const std::vector<uint8_t> p1(100, 0x41);
+  const std::vector<uint8_t> p2(200, 0x42);
+  std::vector<uint8_t> tar;
+  append_tar_entry(tar, "dir/a.bin", p1);
+  append_tar_entry(tar, "dir/b.bin", p2);
+  finish_tar(tar);
+
+  // Zero-copy walk_tar
+  bool truncated = true;
+  std::vector<std::string> visited;
+  REQUIRE(ArchiveReader::walk_tar(
+      tar,
+      [&](const TarEntryView& v) {
+        visited.push_back(v.path);
+        REQUIRE(v.data.data() >= tar.data());
+        REQUIRE(v.data.data() + v.data.size() <= tar.data() + tar.size());
+        return true;
+      },
+      1024, &truncated));
+  REQUIRE_FALSE(truncated);
+  REQUIRE(visited == std::vector<std::string>{"dir/a.bin", "dir/b.bin"});
+
+  // Truncation reporting when max_output_bytes exceeded
+  truncated = false;
+  visited.clear();
+  REQUIRE(ArchiveReader::walk_tar(
+      tar,
+      [&](const TarEntryView& v) {
+        visited.push_back(v.path);
+        return true;
+      },
+      150, &truncated));
+  REQUIRE(truncated);
+  REQUIRE(visited.size() == 1);
+
+  // Early stop via callback
+  truncated = false;
+  visited.clear();
+  REQUIRE(ArchiveReader::walk_tar(
+      tar,
+      [&](const TarEntryView& v) {
+        visited.push_back(v.path);
+        return false;
+      },
+      1024, &truncated));
+  REQUIRE_FALSE(truncated);
+  REQUIRE(visited.size() == 1);
+
+#ifdef BIN_CBOM_HAS_ZSTD
+  const size_t bound = ZSTD_compressBound(tar.size());
+  std::vector<uint8_t> zst(bound);
+  const size_t csz = ZSTD_compress(zst.data(), zst.size(), tar.data(), tar.size(), 1);
+  REQUIRE_FALSE(ZSTD_isError(csz));
+  zst.resize(csz);
+  // Append trailing non-zstd garbage bytes after frame end
+  const uint8_t garbage[] = {0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x11, 0x22, 0x33};
+  zst.insert(zst.end(), garbage, garbage + sizeof(garbage));
+
+  REQUIRE(ArchiveReader::sniff_compression(zst) == CompressionType::Zstd);
+  const auto dec = ArchiveReader::decompress(zst, CompressionType::Zstd);
+  REQUIRE(dec.has_value());
+  REQUIRE(*dec == tar);
+#endif
+}
+
+TEST_CASE("DockerScanner resolves nested multi-arch OCI Image Index, whiteouts, and parallel threads",
+          "[containers][docker][oci]") {
+  const auto elf_keep = make_minimal_elf_with_crypto();
+  std::vector<uint8_t> elf_gone(128, 0);
+  elf_gone[0] = 0x7f;
+  elf_gone[1] = 'E';
+  elf_gone[2] = 'L';
+  elf_gone[3] = 'F';
+  elf_gone[4] = 2;
+  elf_gone[5] = 1;
+  elf_gone[6] = 1;
+  const auto md5_oid = OidScanner::encode_der_oid("1.2.840.113549.2.5");
+  std::memcpy(elf_gone.data() + 64, md5_oid.data(), md5_oid.size());
+
+  std::vector<uint8_t> l0_tar;
+  append_tar_entry(l0_tar, "usr/bin/keep1", elf_keep);
+  append_tar_entry(l0_tar, "usr/bin/keep2", elf_keep);
+  append_tar_entry(l0_tar, "usr/bin/obsolete", elf_gone);
+  finish_tar(l0_tar);
+  const auto l0_gz = gzip_compress(l0_tar);
+  const std::string l0_hash = Sha256::hex_digest(l0_gz);
+
+  std::vector<uint8_t> l1_tar;
+  append_tar_entry(l1_tar, "usr/bin/.wh.obsolete", {});
+  finish_tar(l1_tar);
+  const auto l1_gz = gzip_compress(l1_tar);
+  const std::string l1_hash = Sha256::hex_digest(l1_gz);
+
+  // Image manifest for linux/amd64
+  const nlohmann::json amd64_manifest = {
+      {"schemaVersion", 2},
+      {"layers",
+       {{{"mediaType", "application/vnd.oci.image.layer.v1.tar+gzip"},
+         {"digest", "sha256:" + l0_hash}},
+        {{"mediaType", "application/vnd.oci.image.layer.v1.tar+gzip"},
+         {"digest", "sha256:" + l1_hash}}}},
+  };
+  const std::string am_str = amd64_manifest.dump();
+  const std::string am_hash = Sha256::hex_digest(
+      std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(am_str.data()), am_str.size()));
+
+  // Nested Image Index (e.g., multi-arch index referenced by top-level index.json)
+  const nlohmann::json nested_index = {
+      {"schemaVersion", 2},
+      {"manifests",
+       {{{"digest", "sha256:0000000000000000000000000000000000000000000000000000000000000000"},
+         {"platform", {{"os", "linux"}, {"architecture", "arm64"}}}},
+        {{"digest", "sha256:" + am_hash},
+         {"platform", {{"os", "linux"}, {"architecture", "amd64"}}}}}},
+  };
+  const std::string ni_str = nested_index.dump();
+  const std::string ni_hash = Sha256::hex_digest(
+      std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(ni_str.data()), ni_str.size()));
+
+  const nlohmann::json top_index = {
+      {"schemaVersion", 2},
+      {"manifests",
+       {{{"mediaType", "application/vnd.oci.image.index.v1+json"},
+         {"digest", "sha256:" + ni_hash},
+         {"annotations", {{"org.opencontainers.image.ref.name", "multiarch-app:v2"}}}}}},
+  };
+  const std::string ti_str = top_index.dump();
+  const std::string layout_str = R"({"imageLayoutVersion":"1.0.0"})";
+
+  std::vector<uint8_t> oci_tar;
+  append_tar_entry(oci_tar, "oci-layout",
+                   std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(layout_str.data()),
+                                            layout_str.size()));
+  append_tar_entry(oci_tar, "index.json",
+                   std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(ti_str.data()),
+                                            ti_str.size()));
+  append_tar_entry(oci_tar, "blobs/sha256/" + ni_hash,
+                   std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(ni_str.data()),
+                                            ni_str.size()));
+  append_tar_entry(oci_tar, "blobs/sha256/" + am_hash,
+                   std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(am_str.data()),
+                                            am_str.size()));
+  append_tar_entry(oci_tar, "blobs/sha256/" + l0_hash, l0_gz);
+  append_tar_entry(oci_tar, "blobs/sha256/" + l1_hash, l1_gz);
+  finish_tar(oci_tar);
+
+  BinaryScanner scanner;
+  const auto out1 = DockerScanner::scan_tarball(oci_tar, "multiarch.tar", scanner, 1);
+  const auto out4 = DockerScanner::scan_tarball(oci_tar, "multiarch.tar", scanner, 4);
+
+  REQUIRE(out1.image_name == "multiarch-app:v2");
+  REQUIRE(out1.layer_ids.size() == 2);
+  REQUIRE(out1.artifacts.size() == 2);  // keep1 & keep2; obsolete whited out
+  REQUIRE(out1.artifacts[0].target_id == "layer[0]:/usr/bin/keep1");
+  REQUIRE(out1.artifacts[1].target_id == "layer[0]:/usr/bin/keep2");
+
+  // Parallel determinism
+  REQUIRE(out4.artifacts.size() == out1.artifacts.size());
+  for (size_t i = 0; i < out1.artifacts.size(); ++i) {
+    REQUIRE(out4.artifacts[i].target_id == out1.artifacts[i].target_id);
+    REQUIRE(out4.artifacts[i].findings.size() == out1.artifacts[i].findings.size());
+  }
+}
+
+TEST_CASE("FirmwareScanner parses pure-C++ SquashFS v4, rejects malformed/cyclic images, and bounds carved ELFs",
+          "[containers][firmware][squashfs]") {
+  const auto elf = make_minimal_elf_with_crypto();
+  BinaryScanner scanner;
+
+  // 1. Uncompressed SquashFS v4 image
+  const auto sqfs_raw = make_synthetic_squashfs_v4(elf, false);
+  REQUIRE(FirmwareScanner::looks_like_firmware_container(sqfs_raw));
+  const auto out_raw = FirmwareScanner::scan_blob(sqfs_raw, "fw_raw.sqfs", scanner);
+  const bool found_raw = std::any_of(
+      out_raw.artifacts.begin(), out_raw.artifacts.end(), [](const ArtifactScanResult& a) {
+        return a.target_id.find("squashfs/app.elf") != std::string::npos && !a.findings.empty();
+      });
+  REQUIRE(found_raw);
+
+  // 2. Zlib-compressed SquashFS v4 image
+  const auto sqfs_z = make_synthetic_squashfs_v4(elf, true);
+  const auto out_z = FirmwareScanner::scan_blob(sqfs_z, "fw_zlib.sqfs", scanner);
+  const bool found_z = std::any_of(
+      out_z.artifacts.begin(), out_z.artifacts.end(), [](const ArtifactScanResult& a) {
+        return a.target_id.find("squashfs/app.elf") != std::string::npos && !a.findings.empty();
+      });
+  REQUIRE(found_z);
+
+  // 3. Malformed / oversized / cyclic SquashFS rejection without crash or hang
+  auto bad_blk = sqfs_raw;
+  write_le32(bad_blk, 12, 4097);  // Non-power-of-2 block_size
+  REQUIRE_NOTHROW(FirmwareScanner::scan_blob(bad_blk, "bad_blk.sqfs", scanner));
+
+  auto bad_sz = sqfs_raw;
+  write_le64(bad_sz, 40, sqfs_raw.size() + 4096);  // bytes_used > buffer size
+  REQUIRE_NOTHROW(FirmwareScanner::scan_blob(bad_sz, "bad_sz.sqfs", scanner));
+
+  const auto cyclic_sqfs = make_synthetic_squashfs_v4(elf, false, true);
+  REQUIRE_NOTHROW(FirmwareScanner::scan_blob(cyclic_sqfs, "cyclic.sqfs", scanner));
+
+  // 4. Bounded carved ELF slice isolation: trailing MD5 OID after ELF must NOT attribute to ELF
+  const auto bounded_elf = make_bounded_elf_with_crypto();
+  const auto md5_oid = OidScanner::encode_der_oid("1.2.840.113549.2.5");
+  std::vector<uint8_t> fw_blob(16 + bounded_elf.size() + 64, 0);
+  std::memcpy(fw_blob.data() + 16, bounded_elf.data(), bounded_elf.size());
+  std::memcpy(fw_blob.data() + 16 + bounded_elf.size() + 8, md5_oid.data(), md5_oid.size());
+
+  const auto carved_out = FirmwareScanner::scan_blob(fw_blob, "bounded_fw.bin", scanner);
+  const auto elf_it = std::find_if(
+      carved_out.artifacts.begin(), carved_out.artifacts.end(), [](const ArtifactScanResult& a) {
+        return a.format == BinaryFormat::Elf &&
+               a.target_id.find("@0x10.elf") != std::string::npos;
+      });
+  REQUIRE(elf_it != carved_out.artifacts.end());
+  const bool has_aes = std::any_of(elf_it->findings.begin(), elf_it->findings.end(),
+                                   [](const CryptoFinding& f) { return f.asset_id == "AES"; });
+  const bool has_md5 = std::any_of(elf_it->findings.begin(), elf_it->findings.end(),
+                                   [](const CryptoFinding& f) { return f.asset_id == "MD5"; });
+  REQUIRE(has_aes);
+  REQUIRE_FALSE(has_md5);
+}
+
+TEST_CASE("TargetScanner scans .a static archive end-to-end", "[containers][target][ar]") {
+  const auto tmp = std::filesystem::temp_directory_path() / "bin_cbom_ar_e2e_test";
+  std::filesystem::remove_all(tmp);
+  std::filesystem::create_directories(tmp);
+  const auto ar_path = tmp / "libsample.a";
+
+  const auto elf = make_minimal_elf_with_crypto();
+  std::vector<uint8_t> ar;
+  const char magic[] = "!<arch>\n";
+  ar.insert(ar.end(), magic, magic + 8);
+  char hdr[60];
+  std::memset(hdr, ' ', sizeof(hdr));
+  std::memcpy(hdr, "crypto.o/", 9);
+  char field[32];
+  std::snprintf(field, sizeof(field), "%-12d", 0);
+  std::memcpy(hdr + 16, field, 12);
+  std::snprintf(field, sizeof(field), "%-6d", 0);
+  std::memcpy(hdr + 28, field, 6);
+  std::memcpy(hdr + 34, field, 6);
+  std::snprintf(field, sizeof(field), "%-8o", 0100644);
+  std::memcpy(hdr + 40, field, 8);
+  std::snprintf(field, sizeof(field), "%-10zu", elf.size());
+  std::memcpy(hdr + 48, field, 10);
+  hdr[58] = 0x60;
+  hdr[59] = '\n';
+  ar.insert(ar.end(), reinterpret_cast<const uint8_t*>(hdr),
+            reinterpret_cast<const uint8_t*>(hdr) + 60);
+  ar.insert(ar.end(), elf.begin(), elf.end());
+  if ((elf.size() & 1U) != 0) ar.push_back('\n');
+
+  {
+    std::ofstream ofs(ar_path, std::ios::binary);
+    ofs.write(reinterpret_cast<const char*>(ar.data()), static_cast<std::streamsize>(ar.size()));
+  }
+
+  TargetScanner ts;
+  const auto rep = ts.scan_path(ar_path, ScanOptions{});
+  std::filesystem::remove_all(tmp);
+
+  REQUIRE(rep.artifacts.size() == 1);
+  REQUIRE(rep.artifacts[0].format == BinaryFormat::Archive);
+  REQUIRE(rep.artifacts[0].component_type == "library");
+  REQUIRE(rep.artifacts[0].findings.size() >= 2);
 }

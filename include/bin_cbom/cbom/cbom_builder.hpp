@@ -37,6 +37,12 @@ struct CbomCryptoComponent {
   std::optional<KeyMaterialInfo> key_material;
   std::optional<std::string> protocol_version;
   std::vector<std::string> cipher_suites;
+
+  // Linked component bom-refs (guaranteed to exist in CbomDocument::crypto_assets)
+  std::string cert_sig_algo_ref;
+  std::string cert_pk_algo_ref;
+  std::string cert_pubkey_ref;
+  std::string key_material_algo_ref;
 };
 
 struct CbomDocument {

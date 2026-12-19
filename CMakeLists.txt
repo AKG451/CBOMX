@@ -12,6 +12,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(BIN_CBOM_BUILD_TESTS "Build unit and integration tests" ON)
 option(BIN_CBOM_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(BIN_CBOM_STATIC_LINK "Link executable statically where supported" OFF)
 
 # Dependencies
 find_package(nlohmann_json 3.9 REQUIRED)
@@ -22,7 +23,6 @@ find_package(PkgConfig QUIET)
 if(PkgConfig_FOUND)
   pkg_check_modules(ZSTD IMPORTED_TARGET libzstd)
   pkg_check_modules(LZMA IMPORTED_TARGET liblzma)
-  pkg_check_modules(LIBZIP IMPORTED_TARGET libzip)
 endif()
 
 set(BIN_CBOM_CORE_SOURCES
@@ -30,6 +30,7 @@ set(BIN_CBOM_CORE_SOURCES
   src/core/sha256.cpp
   src/core/uuid.cpp
   src/core/crypto_catalog.cpp
+  src/parsers/ar_parser.cpp
   src/parsers/elf_parser.cpp
   src/parsers/pe_parser.cpp
   src/parsers/macho_parser.cpp
@@ -74,11 +75,6 @@ if(TARGET PkgConfig::LZMA)
   target_compile_definitions(bin_cbom_lib PUBLIC BIN_CBOM_HAS_LZMA=1)
 endif()
 
-if(TARGET PkgConfig::LIBZIP)
-  target_link_libraries(bin_cbom_lib PUBLIC PkgConfig::LIBZIP)
-  target_compile_definitions(bin_cbom_lib PUBLIC BIN_CBOM_HAS_LIBZIP=1)
-endif()
-
 target_compile_definitions(bin_cbom_lib
   PUBLIC
     BIN_CBOM_VERSION="${PROJECT_VERSION}"
@@ -100,6 +96,9 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(bin-cbom PRIVATE
     -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion -Werror=return-type
   )
+  if(BIN_CBOM_STATIC_LINK AND NOT APPLE)
+    target_link_options(bin-cbom PRIVATE -static-libgcc -static-libstdc++)
+  endif()
 endif()
 
 install(TARGETS bin-cbom RUNTIME DESTINATION bin)

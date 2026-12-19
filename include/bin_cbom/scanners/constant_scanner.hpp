@@ -25,6 +25,7 @@ class ConstantScanner {
     std::string algo_id;
     std::string label;  // e.g., "aes-sbox", "sha256-k256", "ml-kem-ntt-zetas"
     std::vector<uint8_t> bytes;
+    size_t anchor_offset = 0;
     Confidence confidence = Confidence::High;
   };
 

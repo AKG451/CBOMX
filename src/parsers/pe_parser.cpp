@@ -31,6 +31,7 @@ constexpr uint32_t IMAGE_SCN_MEM_WRITE = 0x80000000;
 constexpr size_t DIR_EXPORT = 0;
 constexpr size_t DIR_IMPORT = 1;
 constexpr size_t DIR_SECURITY = 4;
+constexpr size_t DIR_DEBUG = 6;
 constexpr size_t DIR_DELAY_IMPORT = 13;
 
 Architecture map_pe_machine(uint16_t machine) {
@@ -112,8 +113,9 @@ std::optional<ParsedBinary> PeParser::parse(std::span<const uint8_t> data,
   bin.arch = map_pe_machine(machine);
   bin.file_size = data.size();
   bin.sha256 = Sha256::hex_digest(data);
-  bin.is_stripped = (characteristics & IMAGE_FILE_DEBUG_STRIPPED) != 0 && (num_syms == 0);
 
+  const uint64_t image_base =
+      is64 ? r.read_u64(opt_off + 24).value_or(0) : r.read_u32(opt_off + 28).value_or(0);
   const uint32_t size_of_headers = r.read_u32(opt_off + 60).value_or(0);
   const uint16_t dll_chars = r.read_u16(opt_off + 70).value_or(0);
   bin.is_pie = (dll_chars & IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE) != 0;
@@ -131,6 +133,10 @@ std::optional<ParsedBinary> PeParser::parse(std::span<const uint8_t> data,
     if (off + 8 > opt_off + opt_hdr_size || !r.in_bounds(off, 8)) return {0, 0};
     return {r.read_u32(off).value_or(0), r.read_u32(off + 4).value_or(0)};
   };
+
+  bin.is_stripped = (num_syms == 0) &&
+                    ((characteristics & IMAGE_FILE_DEBUG_STRIPPED) != 0 ||
+                     get_data_dir(DIR_DEBUG).second == 0);
 
   // Parse Section Headers
   const size_t sec_table_off = opt_off + opt_hdr_size;
@@ -166,7 +172,8 @@ std::optional<ParsedBinary> PeParser::parse(std::span<const uint8_t> data,
     }
   };
 
-  auto read_thunk_imports = [&](uint32_t thunk_rva, const std::string& dll_name) {
+  auto read_thunk_imports = [&](uint32_t thunk_rva, const std::string& dll_name,
+                                bool entries_are_va = false) {
     auto thunk_off_opt = rva_to_offset(thunk_rva, pe_sections, size_of_headers);
     if (!thunk_off_opt.has_value()) return;
     size_t thunk_off = *thunk_off_opt;
@@ -188,7 +195,13 @@ std::optional<ParsedBinary> PeParser::parse(std::span<const uint8_t> data,
         sym.name = dll_name + "!#" + std::to_string(ord);
         bin.symbols.push_back(std::move(sym));
       } else {
-        const uint32_t hint_name_rva = static_cast<uint32_t>(val & 0x7FFFFFFFULL);
+        uint32_t hint_name_rva = 0;
+        if (entries_are_va) {
+          if (val < image_base || (val - image_base) > 0x7FFFFFFFULL) continue;
+          hint_name_rva = static_cast<uint32_t>(val - image_base);
+        } else {
+          hint_name_rva = static_cast<uint32_t>(val & 0x7FFFFFFFULL);
+        }
         auto hn_off = rva_to_offset(hint_name_rva, pe_sections, size_of_headers);
         if (hn_off.has_value() && r.in_bounds(*hn_off, 3)) {
           sym.name = r.read_cstr(*hn_off + 2, 1024);
@@ -231,18 +244,33 @@ std::optional<ParsedBinary> PeParser::parse(std::span<const uint8_t> data,
       size_t off = *dimp_off_opt;
       for (size_t i = 0; i < 4096 && r.in_bounds(off, 32); ++i, off += 32) {
         const uint32_t attrs = r.read_u32(off).value_or(0);
-        const uint32_t name_rva = r.read_u32(off + 4).value_or(0);
-        const uint32_t int_rva = r.read_u32(off + 16).value_or(0);
-        if (name_rva == 0 && int_rva == 0) break;
-        if ((attrs & 1U) == 0) continue;  // Only RVA-based descriptors (modern PE)
+        const uint32_t name_addr = r.read_u32(off + 4).value_or(0);
+        const uint32_t int_addr = r.read_u32(off + 16).value_or(0);
+        if (name_addr == 0 && int_addr == 0) break;
+
+        const bool is_rva = (attrs & 1U) != 0;
+        auto to_rva = [&](uint32_t addr) -> std::optional<uint32_t> {
+          if (addr == 0) return uint32_t{0};
+          if (is_rva) return addr;
+          const uint64_t va = static_cast<uint64_t>(addr);
+          if (va >= image_base && (va - image_base) <= 0xFFFFFFFFULL) {
+            return static_cast<uint32_t>(va - image_base);
+          }
+          return std::nullopt;
+        };
+
+        const auto name_rva_opt = to_rva(name_addr);
+        const auto int_rva_opt = to_rva(int_addr);
 
         std::string dll_name;
-        if (auto name_off = rva_to_offset(name_rva, pe_sections, size_of_headers)) {
-          dll_name = r.read_cstr(*name_off, 512);
+        if (name_rva_opt.has_value() && *name_rva_opt != 0) {
+          if (auto name_off = rva_to_offset(*name_rva_opt, pe_sections, size_of_headers)) {
+            dll_name = r.read_cstr(*name_off, 512);
+          }
         }
         add_dep(dll_name);
-        if (int_rva != 0) {
-          read_thunk_imports(int_rva, dll_name);
+        if (int_rva_opt.has_value() && *int_rva_opt != 0) {
+          read_thunk_imports(*int_rva_opt, dll_name, !is_rva);
         }
       }
     }

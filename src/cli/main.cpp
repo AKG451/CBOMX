@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -30,21 +31,23 @@ Usage:
   bin-cbom version                     Show version information
 
 Scan Options:
-  -o, --output <file>              Write CycloneDX JSON to file (default: stdout unless summary-only)
-  --spec <1.6|1.7>                 CycloneDX specification version (default: 1.6)
-  --format <cyclonedx|summary|both> Output format (default: cyclonedx)
+  -o, --output <file>              Write primary output (CBOM or SARIF) to file (default: stdout)
+  --spec <1.6|1.7|2.0>             CycloneDX specification version (default: 1.7; 2.0 is preview)
+  --format <cyclonedx|summary|both|sarif> Output format (default: cyclonedx)
+  --sarif <file>                   Additionally write SARIF 2.1.0 report to file
   --policy <none|eo-14412|rbi-qsafe|all> Policy profile (default: all)
   --min-confidence <low|medium|high> Minimum detection confidence (default: low)
   --raw                            Force raw firmware/blob constant+OID scan fallback
   -j, --threads <N>                Worker threads for directory scans (default: auto)
-  --fail-on-broken                 Exit 2 if deprecated/broken algorithms (MD5/SHA-1/DES/RC4/ECB) found
+  --fail-on-broken                 Exit 2 if deprecated/broken crypto or embedded private key found
   --fail-on-quantum-vulnerable     Exit 3 if Shor-vulnerable asymmetric crypto found
   -q, --quiet                      Suppress informational stderr logs
 
 Check Options:
-  --policy <eo-14412|rbi-qsafe|all> Policy profile (default: all)
+  --policy <none|eo-14412|rbi-qsafe|all> Policy profile (default: all)
   --json                           Output policy report as JSON
-  --fail-on-broken                 Exit 2 if broken/deprecated algorithms found
+  --sarif <file>                   Write SARIF 2.1.0 policy report to file
+  --fail-on-broken                 Exit 2 if broken/deprecated crypto or embedded private key found
   --fail-on-quantum-vulnerable     Exit 3 if Shor-vulnerable asymmetric crypto found
 )";
 }
@@ -64,6 +67,22 @@ Confidence parse_confidence(std::string_view s) {
   throw std::invalid_argument("Unknown confidence level: " + std::string(s));
 }
 
+std::string spec_version_label(CycloneDxSpec spec) {
+  switch (spec) {
+    case CycloneDxSpec::V1_6: return "1.6";
+    case CycloneDxSpec::V2_0: return "2.0";
+    case CycloneDxSpec::V1_7:
+    default: return "1.7";
+  }
+}
+
+bool write_text_file(const std::string& path, const std::string& content) {
+  std::ofstream ofs(path);
+  if (!ofs) return false;
+  ofs << content << "\n";
+  return static_cast<bool>(ofs);
+}
+
 int cmd_scan(const std::vector<std::string_view>& args) {
   if (args.empty()) {
     std::cerr << "Error: 'scan' requires a <target> path.\n";
@@ -72,7 +91,8 @@ int cmd_scan(const std::vector<std::string_view>& args) {
 
   std::filesystem::path target;
   std::string output_file;
-  CycloneDxSpec spec = CycloneDxSpec::V1_6;
+  std::string sarif_file;
+  CycloneDxSpec spec = CycloneDxSpec::V1_7;
   std::string format = "cyclonedx";
   PolicyProfile policy = PolicyProfile::All;
   ScanOptions scan_opts;
@@ -96,12 +116,15 @@ int cmd_scan(const std::vector<std::string_view>& args) {
       const auto v = need_val(a);
       if (v == "1.6") spec = CycloneDxSpec::V1_6;
       else if (v == "1.7") spec = CycloneDxSpec::V1_7;
+      else if (v == "2.0") spec = CycloneDxSpec::V2_0;
       else throw std::invalid_argument("Unsupported CycloneDX spec version: " + std::string(v));
     } else if (a == "--format") {
       format = std::string(need_val(a));
-      if (format != "cyclonedx" && format != "summary" && format != "both") {
+      if (format != "cyclonedx" && format != "summary" && format != "both" && format != "sarif") {
         throw std::invalid_argument("Unknown --format: " + format);
       }
+    } else if (a == "--sarif") {
+      sarif_file = std::string(need_val(a));
     } else if (a == "--policy") {
       policy = parse_policy(need_val(a));
     } else if (a == "--min-confidence") {
@@ -109,7 +132,7 @@ int cmd_scan(const std::vector<std::string_view>& args) {
     } else if (a == "--raw") {
       scan_opts.scan_raw_firmware = true;
     } else if (a == "-j" || a == "--threads") {
-      scan_opts.threads = std::max<size_t>(1, std::stoul(std::string(need_val(a))));
+      scan_opts.threads = std::max<size_t>(1, std::stoull(std::string(need_val(a))));
     } else if (a == "--fail-on-broken") {
       fail_broken = true;
     } else if (a == "--fail-on-quantum-vulnerable") {
@@ -133,8 +156,18 @@ int cmd_scan(const std::vector<std::string_view>& args) {
   TargetScanner scanner;
   const auto report = scanner.scan_path(target, scan_opts);
   if (!quiet) {
+    std::unordered_set<std::string> printed_warnings;
     for (const auto& w : report.warnings) {
-      std::cerr << "[warn] " << w << "\n";
+      if (printed_warnings.insert(w).second) {
+        std::cerr << "[warn] " << w << "\n";
+      }
+    }
+    for (const auto& art : report.artifacts) {
+      for (const auto& w : art.warnings) {
+        if (printed_warnings.insert(w).second) {
+          std::cerr << "[warn] " << w << "\n";
+        }
+      }
     }
   }
 
@@ -144,18 +177,40 @@ int cmd_scan(const std::vector<std::string_view>& args) {
   if (format == "cyclonedx" || format == "both") {
     const std::string json_out = CycloneDxWriter::serialize(doc, spec, 2);
     if (!output_file.empty() && output_file != "-") {
-      std::ofstream ofs(output_file);
-      if (!ofs) {
+      if (!write_text_file(output_file, json_out)) {
         std::cerr << "Error: failed to write output file: " << output_file << "\n";
         return 1;
       }
-      ofs << json_out << "\n";
       if (!quiet) {
-        std::cerr << "Wrote CycloneDX " << (spec == CycloneDxSpec::V1_7 ? "1.7" : "1.6")
-                  << " CBOM to " << output_file << "\n";
+        std::cerr << "Wrote CycloneDX " << spec_version_label(spec) << " CBOM to " << output_file
+                  << "\n";
       }
     } else {
       std::cout << json_out << "\n";
+    }
+  } else if (format == "sarif") {
+    const std::string sarif_out = PolicyEngine::to_sarif(doc, pol_report).dump(2);
+    if (!output_file.empty() && output_file != "-") {
+      if (!write_text_file(output_file, sarif_out)) {
+        std::cerr << "Error: failed to write SARIF output file: " << output_file << "\n";
+        return 1;
+      }
+      if (!quiet) {
+        std::cerr << "Wrote SARIF 2.1.0 report to " << output_file << "\n";
+      }
+    } else {
+      std::cout << sarif_out << "\n";
+    }
+  }
+
+  if (!sarif_file.empty()) {
+    const std::string sarif_out = PolicyEngine::to_sarif(doc, pol_report).dump(2);
+    if (!write_text_file(sarif_file, sarif_out)) {
+      std::cerr << "Error: failed to write SARIF file: " << sarif_file << "\n";
+      return 1;
+    }
+    if (!quiet) {
+      std::cerr << "Wrote SARIF 2.1.0 report to " << sarif_file << "\n";
     }
   }
 
@@ -166,7 +221,7 @@ int cmd_scan(const std::vector<std::string_view>& args) {
   }
 
   if (fail_broken && pol_report.has_broken()) return 2;
-  if (fail_qv && pol_report.has_quantum_vulnerable()) return 3;
+  if (fail_qv && pol_report.quantum_vulnerable_assets > 0) return 3;
   return 0;
 }
 
@@ -176,6 +231,7 @@ int cmd_check(const std::vector<std::string_view>& args) {
     return 1;
   }
   std::filesystem::path file;
+  std::string sarif_file;
   PolicyProfile policy = PolicyProfile::All;
   bool as_json = false;
   bool fail_broken = false;
@@ -183,8 +239,17 @@ int cmd_check(const std::vector<std::string_view>& args) {
 
   for (size_t i = 0; i < args.size(); ++i) {
     const std::string_view a = args[i];
-    if (a == "--policy" && i + 1 < args.size()) {
-      policy = parse_policy(args[++i]);
+    auto need_val = [&](std::string_view flag) -> std::string_view {
+      if (i + 1 >= args.size()) {
+        throw std::invalid_argument("Missing value for " + std::string(flag));
+      }
+      return args[++i];
+    };
+
+    if (a == "--policy") {
+      policy = parse_policy(need_val(a));
+    } else if (a == "--sarif") {
+      sarif_file = std::string(need_val(a));
     } else if (a == "--json") {
       as_json = true;
     } else if (a == "--fail-on-broken") {
@@ -195,7 +260,14 @@ int cmd_check(const std::vector<std::string_view>& args) {
       throw std::invalid_argument("Unknown option: " + std::string(a));
     } else if (file.empty()) {
       file = std::filesystem::path(a);
+    } else {
+      throw std::invalid_argument("Unexpected positional argument: " + std::string(a));
     }
+  }
+
+  if (file.empty()) {
+    std::cerr << "Error: 'check' requires a <cbom.json> path.\n";
+    return 1;
   }
 
   std::ifstream ifs(file);
@@ -206,14 +278,24 @@ int cmd_check(const std::vector<std::string_view>& args) {
   const auto j = nlohmann::json::parse(ifs);
   const auto rep = PolicyEngine::evaluate_json(j, policy);
 
+  if (!sarif_file.empty()) {
+    const std::string sarif_out = PolicyEngine::to_sarif(j, rep).dump(2);
+    if (!write_text_file(sarif_file, sarif_out)) {
+      std::cerr << "Error: failed to write SARIF file: " << sarif_file << "\n";
+      return 1;
+    }
+  }
+
   if (as_json) {
     std::cout << PolicyEngine::to_json(rep).dump(2) << "\n";
   } else {
     std::cout << "=== bin-cbom Policy Evaluation ===\n";
     std::cout << "Crypto Assets     : " << rep.total_crypto_assets << "\n";
     std::cout << "Quantum Safe      : " << rep.quantum_safe_assets << "\n";
+    std::cout << "Transition        : " << rep.transition_assets << "\n";
     std::cout << "Quantum Vulnerable: " << rep.quantum_vulnerable_assets << "\n";
     std::cout << "Deprecated/Broken : " << rep.deprecated_broken_assets << "\n";
+    std::cout << "Embedded PrivKeys : " << rep.embedded_private_keys << "\n";
     std::cout << "PQC Present       : " << (rep.pqc_algorithms_present ? "yes" : "no") << "\n";
     for (const auto& v : rep.violations) {
       std::cout << "  - " << v.rule_id << " [" << v.asset_name << "]: " << v.message << "\n";
@@ -221,7 +303,7 @@ int cmd_check(const std::vector<std::string_view>& args) {
   }
 
   if (fail_broken && rep.has_broken()) return 2;
-  if (fail_qv && rep.has_quantum_vulnerable()) return 3;
+  if (fail_qv && rep.quantum_vulnerable_assets > 0) return 3;
   return 0;
 }
 
