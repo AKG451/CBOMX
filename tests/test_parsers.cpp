@@ -307,6 +307,10 @@ TEST_CASE("ElfParser parses real host OpenSSL binary if present", "[parsers][elf
   }
   std::ifstream ifs(path, std::ios::binary);
   std::vector<uint8_t> data((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+  if (BinaryParser::sniff_format(data) != BinaryFormat::Elf) {
+    SUCCEED("Skipping host /usr/bin/openssl test (not an ELF binary)");
+    return;
+  }
   const auto parsed = BinaryParser::parse(data, path);
   REQUIRE(parsed.size() == 1);
   REQUIRE(parsed[0].format == BinaryFormat::Elf);

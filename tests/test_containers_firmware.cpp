@@ -138,6 +138,15 @@ TEST_CASE("ArchiveReader sanitizes traversal paths and reads gzipped tar and cpi
   REQUIRE(entries->size() == 1);
   REQUIRE((*entries)[0].path == "usr/bin/hello.txt");
   REQUIRE((*entries)[0].data.size() == payload.size());
+
+  std::vector<uint8_t> cpio;
+  append_cpio_entry(cpio, "bin/hello",
+                    {reinterpret_cast<const uint8_t*>(payload.data()), payload.size()});
+  const auto cpio_entries = ArchiveReader::read_cpio(cpio);
+  REQUIRE(cpio_entries.has_value());
+  REQUIRE(cpio_entries->size() == 1);
+  cpio.resize(112);
+  REQUIRE_FALSE(ArchiveReader::read_cpio(cpio).has_value());
 }
 
 TEST_CASE("DockerScanner handles multi-layer docker save tarballs with whiteouts and OCI layout",
@@ -187,6 +196,9 @@ TEST_CASE("DockerScanner handles multi-layer docker save tarballs with whiteouts
   REQUIRE(out.layer_ids.size() == 2);
   REQUIRE(out.artifacts.size() == 1);
   REQUIRE(out.artifacts[0].target_id == "layer[0]:/usr/bin/keep_app");
+  const auto all_layers =
+      DockerScanner::scan_tarball(docker_tar, "image.tar", bin_scanner, 1, {{}, true});
+  REQUIRE(all_layers.artifacts.size() == 2);
 
   // Also test OCI layout tarball
   const std::string l0_hash = Sha256::hex_digest(gzip_compress(layer0));
@@ -700,4 +712,79 @@ TEST_CASE("TargetScanner scans .a static archive end-to-end", "[containers][targ
   REQUIRE(rep.artifacts[0].format == BinaryFormat::Archive);
   REQUIRE(rep.artifacts[0].component_type == "library");
   REQUIRE(rep.artifacts[0].findings.size() >= 2);
+}
+
+TEST_CASE("Container inspection keeps image filesystems separate and selects platforms",
+          "[containers][docker][oci][coverage]") {
+  const auto elf = make_minimal_elf_with_crypto();
+  std::vector<uint8_t> amd64_layer;
+  append_tar_entry(amd64_layer, "bin/amd64", elf);
+  finish_tar(amd64_layer);
+  std::vector<uint8_t> arm64_layer;
+  append_tar_entry(arm64_layer, "bin/.wh.amd64", {});
+  append_tar_entry(arm64_layer, "bin/arm64", elf);
+  finish_tar(arm64_layer);
+
+  const auto append_json = [](auto& tar, std::string_view path, const nlohmann::json& doc) {
+    const std::string json = doc.dump();
+    append_tar_entry(tar, path, {reinterpret_cast<const uint8_t*>(json.data()), json.size()});
+  };
+
+  std::vector<uint8_t> docker;
+  append_json(docker, "manifest.json", nlohmann::json::array({
+      {{"RepoTags", {"test:amd64"}}, {"Config", "amd64.json"}, {"Layers", {"amd64.tar"}}},
+      {{"RepoTags", {"test:arm64"}}, {"Config", "arm64.json"}, {"Layers", {"arm64.tar"}}},
+  }));
+  append_json(docker, "amd64.json", {{"os", "linux"}, {"architecture", "amd64"}});
+  append_json(docker, "arm64.json", {{"os", "linux"}, {"architecture", "arm64"}});
+  append_tar_entry(docker, "amd64.tar", amd64_layer);
+  append_tar_entry(docker, "arm64.tar", arm64_layer);
+  finish_tar(docker);
+
+  std::vector<uint8_t> oci;
+  append_json(oci, "oci-layout", {{"imageLayoutVersion", "1.0.0"}});
+  auto descriptors = nlohmann::json::array();
+  auto add_oci_image = [&](const std::vector<uint8_t>& layer, const std::string& arch) {
+    const std::string layer_digest = Sha256::hex_digest(layer);
+    append_tar_entry(oci, "blobs/sha256/" + layer_digest, layer);
+    const auto manifest = nlohmann::json{
+        {"schemaVersion", 2}, {"layers", {{{"digest", "sha256:" + layer_digest}}}}};
+    const std::string serialized = manifest.dump();
+    const auto digest = Sha256::hex_digest(
+        {reinterpret_cast<const uint8_t*>(serialized.data()), serialized.size()});
+    append_json(oci, "blobs/sha256/" + digest, manifest);
+    descriptors.push_back({{"digest", "sha256:" + digest},
+                           {"platform", {{"os", "linux"}, {"architecture", arch}}}});
+  };
+  add_oci_image(amd64_layer, "amd64");
+  add_oci_image(arm64_layer, "arm64");
+  append_json(oci, "index.json", {{"schemaVersion", 2}, {"manifests", descriptors}});
+  finish_tar(oci);
+
+  BinaryScanner scanner;
+  for (const auto& archive : {docker, oci}) {
+    const auto all = DockerScanner::scan_tarball(archive, "images.tar", scanner);
+    REQUIRE(all.warnings.empty());
+    REQUIRE(all.artifacts.size() == 2);
+    REQUIRE(all.artifacts[0].target_id.ends_with("/bin/amd64"));
+    REQUIRE(all.artifacts[1].target_id.ends_with("/bin/arm64"));
+    const auto arm64 =
+        DockerScanner::scan_tarball(archive, "images.tar", scanner, 1, {"linux/arm64"});
+    REQUIRE(arm64.warnings.empty());
+    REQUIRE(arm64.artifacts.size() == 1);
+    REQUIRE(arm64.artifacts.front().target_id.ends_with("/bin/arm64"));
+    REQUIRE_FALSE(DockerScanner::scan_tarball(archive, "images.tar", scanner, 1,
+                                             {"linux/riscv64"}).warnings.empty());
+  }
+
+  std::vector<uint8_t> missing;
+  append_json(missing, "manifest.json", nlohmann::json::array({
+      {{"Layers", {"amd64.tar", "missing/layer.tar"}}},
+  }));
+  append_tar_entry(missing, "amd64.tar", amd64_layer);
+  finish_tar(missing);
+  const auto partial = DockerScanner::scan_tarball(missing, "partial.tar", scanner);
+  REQUIRE(partial.artifacts.size() == 1);
+  REQUIRE(partial.warnings.size() == 1);
+  REQUIRE(partial.warnings.front().find("missing/layer.tar") != std::string::npos);
 }

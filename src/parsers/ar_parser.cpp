@@ -69,8 +69,9 @@ bool ArParser::is_ar(std::span<const uint8_t> data) {
          std::memcmp(data.data(), kArMagic.data(), kArMagic.size()) == 0;
 }
 
-std::vector<ArMember> ArParser::parse(std::span<const uint8_t> data) {
+std::vector<ArMember> ArParser::parse(std::span<const uint8_t> data, bool* complete) {
   std::vector<ArMember> members;
+  if (complete) *complete = false;
   if (!is_ar(data)) {
     return members;
   }
@@ -154,6 +155,7 @@ std::vector<ArMember> ArParser::parse(std::span<const uint8_t> data) {
     }
   }
 
+  if (complete) *complete = (offset == data.size());
   return members;
 }
 

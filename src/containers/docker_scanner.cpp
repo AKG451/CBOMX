@@ -43,116 +43,138 @@ std::optional<std::span<const uint8_t>> find_outer_entry(
   return it->second;
 }
 
-std::string strip_sha256_prefix(std::string_view digest) {
-  constexpr std::string_view kPrefix = "sha256:";
-  if (digest.rfind(kPrefix, 0) == 0) {
-    return std::string(digest.substr(kPrefix.size()));
-  }
-  return std::string(digest);
+using ArchiveIndex = std::unordered_map<std::string, std::span<const uint8_t>>;
+using Layer = std::pair<std::string, std::span<const uint8_t>>;
+
+struct Image {
+  std::string name;
+  std::string platform;
+  std::vector<Layer> layers;
+};
+
+std::string image_platform(const nlohmann::json& platform) {
+  const auto os = platform.value("os", "");
+  const auto arch = platform.value("architecture", "");
+  const auto variant = platform.value("variant", "");
+  if (os.empty() || arch.empty() || os == "unknown" || arch == "unknown") return {};
+  return os + "/" + arch + (variant.empty() ? "" : "/" + variant);
 }
 
-int score_oci_manifest_descriptor(const nlohmann::json& desc) {
-  if (desc.contains("annotations") && desc["annotations"].is_object()) {
-    const auto& ann = desc["annotations"];
-    if (ann.value("vnd.docker.reference.type", "") == "attestation-manifest") {
-      return -100;
-    }
-  }
-  if (desc.contains("platform") && desc["platform"].is_object()) {
-    const auto& plat = desc["platform"];
-    const std::string os = plat.value("os", "");
-    const std::string arch = plat.value("architecture", "");
-    if (arch == "unknown" || os == "unknown") return -50;
-    if (os == "linux" && arch == "amd64") return 100;
-    if (os == "linux" && arch == "arm64") return 80;
-    if (os == "linux") return 50;
-  }
-  return 10;
+bool matches_platform(std::string_view actual, std::string_view requested) {
+  return requested.empty() || actual == requested ||
+         (actual.starts_with(requested) && actual[requested.size()] == '/');
 }
 
-bool resolve_oci_layers(
-    const nlohmann::json& doc,
-    const std::unordered_map<std::string, std::span<const uint8_t>>& outer_entries,
-    std::unordered_set<std::string>& visited_digests,
-    int depth,
-    std::vector<std::pair<std::string, std::span<const uint8_t>>>& layers,
-    ContainerScanOutput& output,
-    std::string_view source_name) {
-  if (depth > 8) return false;
+std::optional<std::string> oci_blob_path(std::string_view digest) {
+  constexpr std::string_view prefix = "sha256:";
+  if (!digest.starts_with(prefix)) return std::nullopt;
+  const auto hex = digest.substr(prefix.size());
+  if (hex.size() != 64 || hex.find_first_not_of("0123456789abcdef") != std::string_view::npos) {
+    return std::nullopt;
+  }
+  return "blobs/sha256/" + std::string(hex);
+}
 
+void add_layer(Image& image, const ArchiveIndex& entries, std::string id,
+               const std::string& path, ContainerScanOutput& output) {
+  if (auto entry = find_outer_entry(entries, path)) {
+    image.layers.emplace_back(std::move(id), *entry);
+  } else {
+    output.warnings.push_back("Missing layer in " + image.name + ": " + path);
+  }
+}
+
+void resolve_oci_images(const nlohmann::json& doc, const ArchiveIndex& entries,
+                        std::unordered_set<std::string>& ancestors, Image image,
+                        std::string_view requested, std::vector<Image>& images,
+                        ContainerScanOutput& output) {
+  if (doc.contains("artifactType")) return;
   if (doc.contains("layers") && doc["layers"].is_array()) {
-    for (const auto& ldesc : doc["layers"]) {
-      const std::string ldigest = strip_sha256_prefix(ldesc.value("digest", ""));
-      if (ldigest.empty()) continue;
-      const std::string blob_path = "blobs/sha256/" + ldigest;
-      if (auto lentry = find_outer_entry(outer_entries, blob_path)) {
-        const std::string short_id =
-            "sha256:" + (ldigest.size() >= 12 ? ldigest.substr(0, 12) : ldigest);
-        layers.emplace_back(short_id, *lentry);
-      } else {
-        output.warnings.push_back("Missing OCI layer blob: " + blob_path);
-      }
-    }
-    return true;
-  }
-
-  if (doc.contains("manifests") && doc["manifests"].is_array() && !doc["manifests"].empty()) {
-    std::vector<size_t> order;
-    order.reserve(doc["manifests"].size());
-    for (size_t i = 0; i < doc["manifests"].size(); ++i) {
-      order.push_back(i);
-    }
-    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-      return score_oci_manifest_descriptor(doc["manifests"][a]) >
-             score_oci_manifest_descriptor(doc["manifests"][b]);
-    });
-
-    for (const size_t idx : order) {
-      const auto& mdesc = doc["manifests"][idx];
-      const std::string mdigest = strip_sha256_prefix(mdesc.value("digest", ""));
-      if (mdigest.empty() || visited_digests.count(mdigest) != 0) continue;
-
-      const std::string blob_path = "blobs/sha256/" + mdigest;
-      const auto mblob = find_outer_entry(outer_entries, blob_path);
-      if (!mblob) continue;
-
-      visited_digests.insert(mdigest);
-      const auto mjson = nlohmann::json::parse(mblob->begin(), mblob->end());
-      if (resolve_oci_layers(mjson, outer_entries, visited_digests, depth + 1, layers, output,
-                             source_name)) {
-        if (output.image_name == source_name && mdesc.contains("annotations") &&
-            mdesc["annotations"].is_object() &&
-            mdesc["annotations"].contains("org.opencontainers.image.ref.name")) {
-          output.image_name =
-              mdesc["annotations"]["org.opencontainers.image.ref.name"].get<std::string>();
+    if (image.platform.empty() && !requested.empty() && doc.contains("config")) {
+      if (const auto config_path = oci_blob_path(doc["config"].value("digest", ""))) {
+        if (const auto config = find_outer_entry(entries, *config_path)) {
+          image.platform = image_platform(nlohmann::json::parse(config->begin(), config->end()));
         }
-        return true;
       }
     }
+    if (image.platform.empty() && !requested.empty()) {
+      output.warnings.push_back("Cannot determine OCI image platform: " + image.name);
+    }
+    if (!matches_platform(image.platform, requested)) return;
+    for (const auto& descriptor : doc["layers"]) {
+      const auto digest = descriptor.value("digest", "");
+      if (auto path = oci_blob_path(digest)) {
+        add_layer(image, entries, digest, *path, output);
+      } else {
+        output.warnings.push_back("Invalid OCI layer digest in " + image.name + ": " + digest);
+      }
+    }
+    images.push_back(std::move(image));
+    return;
   }
 
-  return false;
+  if (!doc.contains("manifests") || !doc["manifests"].is_array()) {
+    output.warnings.push_back("Invalid OCI manifest or index: " + image.name);
+    return;
+  }
+  for (const auto& descriptor : doc["manifests"]) {
+    try {
+      const auto annotations = descriptor.value("annotations", nlohmann::json::object());
+      if (annotations.value("vnd.docker.reference.type", "") == "attestation-manifest" ||
+          descriptor.contains("artifactType")) continue;
+      Image child;
+      child.name = annotations.value("org.opencontainers.image.ref.name", image.name);
+      child.platform = image_platform(descriptor.value("platform", nlohmann::json::object()));
+      if (child.platform.empty()) child.platform = image.platform;
+      if (!child.platform.empty() && !matches_platform(child.platform, requested) &&
+          !std::string_view(requested).starts_with(child.platform + "/")) continue;
+
+      const auto digest = descriptor.value("digest", "");
+      const auto path = oci_blob_path(digest);
+      const auto blob = path ? find_outer_entry(entries, *path) : std::nullopt;
+      if (!blob) {
+        output.warnings.push_back("Missing or invalid OCI manifest: " + digest);
+        continue;
+      }
+      if (ancestors.size() >= 8 || !ancestors.insert(digest).second) {
+        output.warnings.push_back("OCI manifest cycle or nesting limit: " + digest);
+        continue;
+      }
+      try {
+        resolve_oci_images(nlohmann::json::parse(blob->begin(), blob->end()), entries,
+                           ancestors, std::move(child), requested, images, output);
+      } catch (const nlohmann::json::exception& ex) {
+        output.warnings.push_back(std::string("Invalid OCI manifest ") + digest + ": " + ex.what());
+      }
+      ancestors.erase(digest);
+    } catch (const nlohmann::json::exception& ex) {
+      output.warnings.push_back(std::string("Invalid OCI manifest descriptor: ") + ex.what());
+    }
+  }
 }
 
 struct LayerFile {
   size_t layer_index = 0;
-  std::string layer_id;
-  std::vector<uint8_t> data;
+  std::span<const uint8_t> archive_data;
+  std::vector<uint8_t> decompressed_data;
+
+  std::span<const uint8_t> bytes() const {
+    return decompressed_data.empty() ? archive_data : std::span<const uint8_t>(decompressed_data);
+  }
 };
 
 struct LayerUpdate {
   std::string path;
-  bool scannable = false;
-  std::vector<uint8_t> data;
+  LayerFile file;
 };
 
 bool apply_layer_tar(std::span<const uint8_t> layer_tar, size_t layer_idx,
-                     const std::string& layer_id,
                      std::map<std::string, LayerFile>& filesystem,
                      bool& truncated) {
   std::vector<std::string> opaque_dirs;
   std::vector<std::string> whiteout_targets;
   std::vector<LayerUpdate> updates;
+  const bool compressed = ArchiveReader::sniff_compression(layer_tar) != CompressionType::None;
 
   const bool ok = ArchiveReader::walk_tar(
       layer_tar,
@@ -178,8 +200,14 @@ bool apply_layer_tar(std::span<const uint8_t> layer_tar, size_t layer_idx,
         if (!entry.data.empty() &&
             (BinaryParser::sniff_format(entry.data) != BinaryFormat::Unknown ||
              is_cert_or_key_filename(entry.path))) {
-          upd.scannable = true;
-          upd.data.assign(entry.data.begin(), entry.data.end());
+          upd.file.layer_index = layer_idx;
+          // Uncompressed entries borrow the caller's archive. The tar walker owns
+          // and releases the decompression buffer before this function returns.
+          if (compressed) {
+            upd.file.decompressed_data.assign(entry.data.begin(), entry.data.end());
+          } else {
+            upd.file.archive_data = entry.data;
+          }
         }
         updates.push_back(std::move(upd));
         return true;
@@ -215,12 +243,8 @@ bool apply_layer_tar(std::span<const uint8_t> layer_tar, size_t layer_idx,
 
   // Apply regular file additions/overwrites, moving payloads and dropping non-scannable overwrites
   for (auto& upd : updates) {
-    if (upd.scannable) {
-      LayerFile lf;
-      lf.layer_index = layer_idx;
-      lf.layer_id = layer_id;
-      lf.data = std::move(upd.data);
-      filesystem[std::move(upd.path)] = std::move(lf);
+    if (!upd.file.bytes().empty()) {
+      filesystem[std::move(upd.path)] = std::move(upd.file);
     } else {
       filesystem.erase(upd.path);
     }
@@ -229,24 +253,95 @@ bool apply_layer_tar(std::span<const uint8_t> layer_tar, size_t layer_idx,
   return true;
 }
 
+void scan_files(std::map<std::string, LayerFile>& effective_fs, std::string_view prefix,
+                const BinaryScanner& scanner, size_t threads, ContainerScanOutput& output) {
+  if (effective_fs.empty()) return;
+
+  std::vector<std::pair<std::string, LayerFile>> items;
+  items.reserve(effective_fs.size());
+  for (auto& [path, lfile] : effective_fs) {
+    items.emplace_back(path, std::move(lfile));
+  }
+  effective_fs.clear();
+
+  const size_t num_threads =
+      std::max<size_t>(1, std::min<size_t>(threads == 0 ? 1 : threads, items.size()));
+  std::vector<std::vector<ArtifactScanResult>> per_item(items.size());
+  std::atomic<size_t> next_idx{0};
+
+  auto worker = [&] {
+    CertScanner cert_scanner;
+    while (true) {
+      const size_t idx = next_idx.fetch_add(1);
+      if (idx >= items.size()) break;
+
+      const auto& path = items[idx].first;
+      const auto& lfile = items[idx].second;
+      const auto bytes = lfile.bytes();
+      const std::string virtual_path =
+          std::string(prefix) + "layer[" + std::to_string(lfile.layer_index) + "]:/" + path;
+
+      if (BinaryParser::sniff_format(bytes) != BinaryFormat::Unknown) {
+        auto res = scanner.scan_buffer(bytes, virtual_path, false);
+        if (res.empty()) {
+          ArtifactScanResult unparsed;
+          unparsed.target_id = virtual_path;
+          unparsed.display_name = path;
+          unparsed.warnings.push_back("Unable to parse recognized binary: " + virtual_path);
+          res.push_back(std::move(unparsed));
+        }
+        per_item[idx] = std::move(res);
+      } else if (is_cert_or_key_filename(path)) {
+        auto cert_findings = cert_scanner.scan(bytes, nullptr, virtual_path);
+        if (!cert_findings.empty()) {
+          ArtifactScanResult res;
+          res.target_id = virtual_path;
+          res.display_name = path;
+          res.component_type = "data";
+          res.sha256 = Sha256::hex_digest(bytes);
+          res.size_bytes = bytes.size();
+          res.findings = std::move(cert_findings);
+          per_item[idx].push_back(std::move(res));
+        }
+      }
+    }
+  };
+
+  if (num_threads == 1) {
+    worker();
+  } else {
+    std::vector<std::thread> pool;
+    pool.reserve(num_threads);
+    for (size_t t = 0; t < num_threads; ++t) {
+      pool.emplace_back(worker);
+    }
+    for (auto& th : pool) th.join();
+  }
+
+  for (auto& vec : per_item) {
+    for (auto& r : vec) {
+      output.artifacts.push_back(std::move(r));
+    }
+  }
+}
+
 }  // namespace
 
 bool DockerScanner::is_container_image(const std::vector<ArchiveEntry>& entries) {
   bool has_manifest = false;
   bool has_oci_layout = false;
-  bool has_index = false;
   for (const auto& e : entries) {
     if (e.path == "manifest.json") has_manifest = true;
     if (e.path == "oci-layout") has_oci_layout = true;
-    if (e.path == "index.json") has_index = true;
   }
-  return has_manifest || (has_oci_layout && has_index);
+  return has_manifest || has_oci_layout;
 }
 
 ContainerScanOutput DockerScanner::scan_tarball(std::span<const uint8_t> tarball_data,
                                                 std::string_view source_name,
                                                 const BinaryScanner& scanner,
-                                                size_t threads) {
+                                                size_t threads,
+                                                const ContainerScanOptions& options) {
   ContainerScanOutput output;
   output.image_name = std::string(source_name);
 
@@ -286,133 +381,88 @@ ContainerScanOutput DockerScanner::scan_tarball(std::span<const uint8_t> tarball
                               std::string(source_name));
   }
 
-  std::vector<std::pair<std::string, std::span<const uint8_t>>> layers;
-
-  // 1. Docker `docker save` manifest.json
-  if (const auto manifest_entry = find_outer_entry(outer_entries, "manifest.json")) {
+  std::vector<Image> images;
+  if (find_outer_entry(outer_entries, "oci-layout")) {
+    if (const auto index = find_outer_entry(outer_entries, "index.json")) {
+      try {
+        std::unordered_set<std::string> ancestors;
+        resolve_oci_images(nlohmann::json::parse(index->begin(), index->end()), outer_entries,
+                           ancestors, Image{std::string(source_name), {}, {}}, options.platform,
+                           images, output);
+      } catch (const nlohmann::json::exception& ex) {
+        output.warnings.push_back(std::string("Failed to parse OCI index: ") + ex.what());
+      }
+    } else {
+      output.warnings.push_back("OCI layout is missing index.json: " + std::string(source_name));
+    }
+  } else if (const auto manifest = find_outer_entry(outer_entries, "manifest.json")) {
     try {
-      const auto j = nlohmann::json::parse(manifest_entry->begin(), manifest_entry->end());
-      if (j.is_array() && !j.empty()) {
-        const auto& img = j[0];
-        if (img.contains("RepoTags") && img["RepoTags"].is_array() && !img["RepoTags"].empty()) {
-          output.image_name = img["RepoTags"][0].get<std::string>();
-        }
-        if (img.contains("Layers") && img["Layers"].is_array()) {
-          for (const auto& l : img["Layers"]) {
-            const std::string lpath = l.get<std::string>();
-            if (const auto lentry = find_outer_entry(outer_entries, lpath)) {
-              layers.emplace_back(lpath, *lentry);
-            } else {
-              output.warnings.push_back("Missing layer in tarball: " + lpath);
+      const auto doc = nlohmann::json::parse(manifest->begin(), manifest->end());
+      if (!doc.is_array() || doc.empty()) {
+        output.warnings.push_back("Docker manifest.json must contain a nonempty array of images");
+      } else {
+        for (const auto& desc : doc) {
+          try {
+            Image image{std::string(source_name), {}, {}};
+            if (desc.contains("RepoTags") && desc["RepoTags"].is_array() && !desc["RepoTags"].empty()) {
+              image.name = desc["RepoTags"][0].get<std::string>();
             }
+            if (!options.platform.empty()) {
+              if (const auto config = find_outer_entry(outer_entries, desc.value("Config", ""))) {
+                image.platform = image_platform(nlohmann::json::parse(config->begin(), config->end()));
+              }
+              if (image.platform.empty()) {
+                output.warnings.push_back("Cannot determine Docker image platform: " + image.name);
+              }
+              if (!matches_platform(image.platform, options.platform)) continue;
+            }
+            if (!desc.contains("Layers") || !desc["Layers"].is_array()) {
+              output.warnings.push_back("Docker manifest is missing a Layers array: " + image.name);
+              continue;
+            }
+            for (const auto& layer : desc["Layers"]) {
+              const auto path = layer.get<std::string>();
+              add_layer(image, outer_entries, path, path, output);
+            }
+            images.push_back(std::move(image));
+          } catch (const nlohmann::json::exception& ex) {
+            output.warnings.push_back(std::string("Invalid Docker manifest entry: ") + ex.what());
           }
         }
       }
-    } catch (const std::exception& ex) {
+    } catch (const nlohmann::json::exception& ex) {
       output.warnings.push_back(std::string("Failed to parse manifest.json: ") + ex.what());
     }
-  } else if (const auto idx_entry = find_outer_entry(outer_entries, "index.json")) {
-    // 2. OCI Image Layout (oci-layout + index.json -> recursive multi-arch index/manifest -> layers)
-    try {
-      const auto idx_json = nlohmann::json::parse(idx_entry->begin(), idx_entry->end());
-      std::unordered_set<std::string> visited_digests;
-      if (!resolve_oci_layers(idx_json, outer_entries, visited_digests, 0, layers, output,
-                              source_name)) {
-        output.warnings.push_back("Could not resolve any OCI image manifest with layers in " +
-                                  std::string(source_name));
+  } else if (options.platform.empty()) {
+    images.push_back({std::string(source_name), {}, {{"archive", outer_span}}});
+  }
+
+  if (images.empty()) {
+    output.warnings.push_back(options.platform.empty()
+        ? "No image manifests could be inspected in " + std::string(source_name)
+        : "No image matches platform " + options.platform + " in " + std::string(source_name));
+    return output;
+  }
+  if (images.size() == 1) output.image_name = images.front().name;
+
+  for (size_t image_index = 0; image_index < images.size(); ++image_index) {
+    const auto& image = images[image_index];
+    const std::string prefix = images.size() == 1 ? "" :
+        "image[" + std::to_string(image_index) + "](" + image.name +
+        (image.platform.empty() ? "" : "@" + image.platform) + "):";
+    std::map<std::string, LayerFile> filesystem;
+    for (size_t layer_index = 0; layer_index < image.layers.size(); ++layer_index) {
+      const auto& [id, bytes] = image.layers[layer_index];
+      output.layer_ids.push_back(id);
+      bool truncated = false;
+      if (!apply_layer_tar(bytes, layer_index, filesystem, truncated)) {
+        output.warnings.push_back("Could not unpack layer: " + id);
+        continue;
       }
-    } catch (const std::exception& ex) {
-      output.warnings.push_back(std::string("Failed to parse OCI index/manifest: ") + ex.what());
+      if (truncated) output.warnings.push_back("Container layer was truncated: " + id);
+      if (options.all_layers) scan_files(filesystem, prefix, scanner, threads, output);
     }
-  } else {
-    // Fallback: plain tar archive treated as a single layer
-    layers.emplace_back("archive", outer_span);
-  }
-
-  // Reconstruct effective container filesystem across layers (honoring whiteouts)
-  std::map<std::string, LayerFile> effective_fs;
-  for (size_t i = 0; i < layers.size(); ++i) {
-    output.layer_ids.push_back(layers[i].first);
-    bool layer_truncated = false;
-    if (!apply_layer_tar(layers[i].second, i, layers[i].first, effective_fs, layer_truncated)) {
-      output.warnings.push_back("Could not unpack layer: " + layers[i].first);
-      continue;
-    }
-    if (layer_truncated) {
-      output.warnings.push_back("Container layer exceeded size limit and was truncated: " +
-                                layers[i].first);
-    }
-  }
-
-  // Release outer container memory before parallel binary scanning
-  outer_entries.clear();
-  layers.clear();
-  outer_decompressed.clear();
-  outer_decompressed.shrink_to_fit();
-
-  if (effective_fs.empty()) return output;
-
-  std::vector<std::pair<std::string, LayerFile>> items;
-  items.reserve(effective_fs.size());
-  for (auto& [path, lfile] : effective_fs) {
-    items.emplace_back(path, std::move(lfile));
-  }
-  effective_fs.clear();
-
-  const size_t num_threads =
-      std::max<size_t>(1, std::min<size_t>(threads == 0 ? 1 : threads, items.size()));
-  std::vector<std::vector<ArtifactScanResult>> per_item(items.size());
-  std::atomic<size_t> next_idx{0};
-
-  auto worker = [&] {
-    CertScanner cert_scanner;
-    while (true) {
-      const size_t idx = next_idx.fetch_add(1);
-      if (idx >= items.size()) break;
-
-      const auto& path = items[idx].first;
-      const auto& lfile = items[idx].second;
-      const std::string virtual_path =
-          "layer[" + std::to_string(lfile.layer_index) + "]:/" + path;
-
-      if (BinaryParser::sniff_format(lfile.data) != BinaryFormat::Unknown) {
-        auto res = scanner.scan_buffer(lfile.data, virtual_path, false);
-        for (auto& r : res) {
-          if (!r.findings.empty() || !r.library_dependencies.empty()) {
-            per_item[idx].push_back(std::move(r));
-          }
-        }
-      } else if (is_cert_or_key_filename(path)) {
-        auto cert_findings = cert_scanner.scan(lfile.data, nullptr, virtual_path);
-        if (!cert_findings.empty()) {
-          ArtifactScanResult res;
-          res.target_id = virtual_path;
-          res.display_name = path;
-          res.component_type = "data";
-          res.sha256 = Sha256::hex_digest(lfile.data);
-          res.size_bytes = lfile.data.size();
-          res.findings = std::move(cert_findings);
-          per_item[idx].push_back(std::move(res));
-        }
-      }
-    }
-  };
-
-  if (num_threads == 1) {
-    worker();
-  } else {
-    std::vector<std::thread> pool;
-    pool.reserve(num_threads);
-    for (size_t t = 0; t < num_threads; ++t) {
-      pool.emplace_back(worker);
-    }
-    for (auto& th : pool) th.join();
-  }
-
-  for (auto& vec : per_item) {
-    for (auto& r : vec) {
-      output.artifacts.push_back(std::move(r));
-    }
+    scan_files(filesystem, prefix, scanner, threads, output);
   }
 
   return output;

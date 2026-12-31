@@ -62,7 +62,8 @@ class ArchiveReader {
    * Parses a CPIO newc ("070701" / "070702") archive (automatically decompressing if needed).
    */
   static std::optional<std::vector<ArchiveEntry>> read_cpio(
-      std::span<const uint8_t> data, size_t max_output_bytes = kDefaultMaxOutputBytes);
+      std::span<const uint8_t> data, size_t max_output_bytes = kDefaultMaxOutputBytes,
+      bool stop_at_trailer = false);
 
   static bool is_tar(std::span<const uint8_t> data);
   static bool is_cpio(std::span<const uint8_t> data);

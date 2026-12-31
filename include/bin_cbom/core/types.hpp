@@ -56,7 +56,9 @@ enum class DetectionMethod {
   CryptoConstant,
   EmbeddedCertificate,
   EmbeddedKeyMaterial,
-  ProtocolMarker
+  ProtocolMarker,
+  ImportedSymbol,
+  DataSymbol
 };
 
 enum class CryptoAssetType {
@@ -92,6 +94,7 @@ struct SymbolInfo {
   uint64_t size = 0;
   bool is_import = false;
   bool is_export = false;
+  bool is_data = false;
 };
 
 struct EmbeddedBlob {
@@ -150,6 +153,7 @@ struct CertificateInfo {
   std::string signature_algorithm_oid;
   std::string public_key_algorithm;
   std::string public_key_oid;
+  std::string public_key_curve_oid;
   int public_key_bits = 0;
   std::string sha256_fingerprint;
 };
@@ -158,6 +162,7 @@ struct KeyMaterialInfo {
   std::string type;   // "private-key", "public-key", "secret-key"
   std::string format; // "PEM", "DER"
   std::string label;  // e.g., "RSA PRIVATE KEY", "OPENSSH PRIVATE KEY"
+  int size_bits = 0;
 };
 
 struct DetectionOccurrence {
@@ -215,6 +220,8 @@ std::string to_string(Architecture arch);
 std::string to_string(Endianness endian);
 std::string to_string(Confidence conf);
 std::string to_string(DetectionMethod method);
+std::string evidence_kind(DetectionMethod method);
+bool is_identifier_reference(DetectionMethod method);
 std::string to_string(CryptoAssetType type);
 std::string to_string(QuantumSafety safety);
 

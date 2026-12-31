@@ -18,6 +18,11 @@ struct ContainerScanOutput {
   std::vector<std::string> warnings;
 };
 
+struct ContainerScanOptions {
+  std::string platform;
+  bool all_layers = false;
+};
+
 class DockerScanner {
  public:
   /**
@@ -31,7 +36,8 @@ class DockerScanner {
   static ContainerScanOutput scan_tarball(std::span<const uint8_t> tarball_data,
                                           std::string_view source_name,
                                           const BinaryScanner& scanner,
-                                          size_t threads = 1);
+                                          size_t threads = 1,
+                                          const ContainerScanOptions& options = {});
 };
 
 }  // namespace bin_cbom

@@ -1,4 +1,4 @@
-# `bin-cbom` Architecture
+# `cbomx` Architecture
 
 ## Pipeline Overview
 

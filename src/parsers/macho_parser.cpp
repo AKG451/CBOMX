@@ -299,6 +299,10 @@ std::vector<ParsedBinary> MachoParser::parse(std::span<const uint8_t> data,
       results.push_back(std::move(*bin));
     }
   }
+  if (!results.empty() && results.size() != nfat) {
+    results.front().warnings.push_back("Unable to parse every Mach-O slice: " +
+                                       std::string(virtual_path));
+  }
   return results;
 }
 

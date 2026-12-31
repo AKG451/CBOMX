@@ -1,6 +1,9 @@
 #include "bin_cbom/cbom/cyclonedx_writer.hpp"
+#include "bin_cbom/core/uuid.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <charconv>
 #include <optional>
 #include <string_view>
 #include <unordered_map>
@@ -42,12 +45,16 @@ std::string map_implementation_platform(std::string_view raw) {
 }
 
 std::optional<std::string> map_algorithm_family_1_7(std::string_view family) {
+  // CycloneDX 1.7 registers individual RSA schemes. A generic RSA finding
+  // does not identify a scheme. X25519 and X448 are XDH families.
+  if (family == "DH") return "FFDH";
+  if (family == "Camellia") return "CAMELLIA";
   static const std::unordered_set<std::string_view> kAllowedFamilies = {
-      "AES",      "ChaCha20", "Salsa20", "Camellia", "SM4",    "DES",      "3DES",
+      "AES",      "ChaCha20", "Salsa20", "SM4",     "DES",    "3DES",
       "RC4",      "Blowfish", "MD5",     "SHA-1",    "SHA-2",  "SHA-3",    "BLAKE2",
       "SM3",      "HMAC",     "Poly1305","HKDF",     "PBKDF2", "Argon2",   "scrypt",
-      "RSA",      "DSA",      "DH",      "ECDSA",    "ECDH",   "EdDSA",    "X25519",
-      "X448",     "SM2",      "ML-KEM",  "ML-DSA",   "SLH-DSA","FN-DSA",   "LMS",
+      "DSA",      "ECDSA",    "ECDH",    "EdDSA",   "SM2",   "ML-KEM",
+      "ML-DSA",   "SLH-DSA", "LMS", "RSAES-OAEP", "RSASSA-PKCS1", "RSASSA-PSS",
       "XMSS",
   };
   if (kAllowedFamilies.find(family) != kAllowedFamilies.end()) {
@@ -58,6 +65,7 @@ std::optional<std::string> map_algorithm_family_1_7(std::string_view family) {
 
 std::optional<std::string> map_elliptic_curve_1_7(std::string_view curve) {
   static const std::unordered_map<std::string_view, std::string_view> kCurveMap = {
+      {"secp192r1", "nist/P-192"},
       {"secp224r1", "nist/P-224"},
       {"secp256r1", "nist/P-256"},
       {"P-256", "nist/P-256"},
@@ -67,11 +75,11 @@ std::optional<std::string> map_elliptic_curve_1_7(std::string_view curve) {
       {"secp521r1", "nist/P-521"},
       {"P-521", "nist/P-521"},
       {"secp256k1", "secg/secp256k1"},
-      {"edwards25519", "other/ed25519"},
-      {"edwards448", "other/ed448"},
-      {"curve25519", "other/curve25519"},
-      {"curve448", "other/curve448"},
-      {"sm2p256v1", "other/sm2p256v1"},
+      {"edwards25519", "other/Ed25519"},
+      {"edwards448", "other/Ed448"},
+      {"curve25519", "other/Curve25519"},
+      {"curve448", "other/Curve448"},
+      {"sm2p256v1", "oscaa/SM2"},
       {"brainpoolP256r1", "brainpool/brainpoolP256r1"},
       {"brainpoolP384r1", "brainpool/brainpoolP384r1"},
       {"brainpoolP512r1", "brainpool/brainpoolP512r1"},
@@ -106,6 +114,7 @@ nlohmann::json build_occurrence_json(const DetectionOccurrence& occ) {
     j["symbol"] = occ.symbol;
   }
   std::string ctx = "method=" + to_string(occ.method) + "; confidence=" + to_string(occ.confidence);
+  ctx += "; evidence=" + evidence_kind(occ.method);
   if (!occ.section.empty()) {
     ctx += "; section=" + occ.section;
   }
@@ -114,6 +123,88 @@ nlohmann::json build_occurrence_json(const DetectionOccurrence& occ) {
   }
   j["additionalContext"] = ctx;
   return j;
+}
+
+bool is_hex_char(char c) {
+  return std::isxdigit(static_cast<unsigned char>(c)) != 0;
+}
+
+bool is_valid_sha256_hex(std::string_view s) {
+  if (s.size() != 64) return false;
+  return std::all_of(s.begin(), s.end(), is_hex_char);
+}
+
+bool is_valid_urn_uuid(std::string_view s) {
+  // urn:uuid:xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (9 + 36 = 45 chars)
+  constexpr std::string_view kPrefix = "urn:uuid:";
+  if (s.size() != 45 || s.substr(0, kPrefix.size()) != kPrefix) return false;
+  const std::string_view u = s.substr(kPrefix.size());
+  for (size_t i = 0; i < u.size(); ++i) {
+    if (i == 8 || i == 13 || i == 18 || i == 23) {
+      if (u[i] != '-') return false;
+    } else if (!is_hex_char(u[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool parse_uint_field(std::string_view sv, int& out) {
+  if (sv.empty()) return false;
+  for (char c : sv) {
+    if (!std::isdigit(static_cast<unsigned char>(c))) return false;
+  }
+  auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), out);
+  return ec == std::errc{} && ptr == sv.data() + sv.size();
+}
+
+bool is_valid_rfc3339_datetime(std::string_view s) {
+  // Minimum "YYYY-MM-DDTHH:MM:SSZ" (20 chars)
+  if (s.size() < 20) return false;
+  if (s[4] != '-' || s[7] != '-' || (s[10] != 'T' && s[10] != 't') ||
+      s[13] != ':' || s[16] != ':') {
+    return false;
+  }
+  int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
+  if (!parse_uint_field(s.substr(0, 4), year) ||
+      !parse_uint_field(s.substr(5, 2), month) ||
+      !parse_uint_field(s.substr(8, 2), day) ||
+      !parse_uint_field(s.substr(11, 2), hour) ||
+      !parse_uint_field(s.substr(14, 2), minute) ||
+      !parse_uint_field(s.substr(17, 2), second)) {
+    return false;
+  }
+  if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 60) {
+    return false;
+  }
+  static constexpr int kDays[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+  int max_day = kDays[month - 1];
+  if (month == 2 && ((year % 4 == 0 && year % 100 != 0) || (year % 400 == 0))) {
+    max_day = 29;
+  }
+  if (day < 1 || day > max_day) return false;
+
+  size_t pos = 19;
+  if (pos < s.size() && s[pos] == '.') {
+    ++pos;
+    size_t frac_digits = 0;
+    while (pos < s.size() && std::isdigit(static_cast<unsigned char>(s[pos]))) {
+      ++pos;
+      ++frac_digits;
+    }
+    if (frac_digits == 0) return false;
+  }
+  if (pos >= s.size()) return false;
+  if (s[pos] == 'Z' || s[pos] == 'z') {
+    return pos + 1 == s.size();
+  }
+  if ((s[pos] == '+' || s[pos] == '-') && pos + 6 == s.size() && s[pos + 3] == ':') {
+    int oh = 0, om = 0;
+    return parse_uint_field(s.substr(pos + 1, 2), oh) &&
+           parse_uint_field(s.substr(pos + 4, 2), om) &&
+           oh <= 23 && om <= 59;
+  }
+  return false;
 }
 
 }  // namespace
@@ -135,15 +226,17 @@ nlohmann::json CycloneDxWriter::to_json(const CbomDocument& doc, CycloneDxSpec s
   root["$schema"] = schema_url;
   root["bomFormat"] = "CycloneDX";
   root["specVersion"] = spec_ver;
-  root["serialNumber"] = doc.serial_number;
+  root["serialNumber"] =
+      is_valid_urn_uuid(doc.serial_number) ? doc.serial_number : ("urn:uuid:" + generate_uuid_v4());
   root["version"] = 1;
 
   nlohmann::json metadata;
-  metadata["timestamp"] = doc.timestamp;
+  metadata["timestamp"] =
+      is_valid_rfc3339_datetime(doc.timestamp) ? doc.timestamp : current_iso8601_utc();
   metadata["tools"] = {
       {"components",
        {{{"type", "application"},
-         {"name", "bin-cbom"},
+         {"name", "cbomx"},
          {"version", BIN_CBOM_VERSION},
          {"description", "Open-source binary, container, and firmware CBOM generator"}}}}};
   metadata["component"] = {
@@ -151,6 +244,11 @@ nlohmann::json CycloneDxWriter::to_json(const CbomDocument& doc, CycloneDxSpec s
       {"bom-ref", doc.target_bom_ref},
       {"name", doc.target_name},
   };
+  metadata["properties"] = nlohmann::json::array(
+      {{{"name", "bin-cbom:scan-coverage"}, {"value", to_string(doc.coverage)}}});
+  for (const auto& warning : doc.warnings) {
+    metadata["properties"].push_back({{"name", "bin-cbom:scan-warning"}, {"value", warning}});
+  }
   root["metadata"] = std::move(metadata);
 
   // Collect all valid component bom-refs so no reference is ever dangling
@@ -174,7 +272,7 @@ nlohmann::json CycloneDxWriter::to_json(const CbomDocument& doc, CycloneDxSpec s
     comp["bom-ref"] = art.bom_ref;
     comp["name"] = art.name;
 
-    if (!art.sha256.empty()) {
+    if (is_valid_sha256_hex(art.sha256)) {
       comp["hashes"] = nlohmann::json::array({{{"alg", "SHA-256"}, {"content", art.sha256}}});
     }
 
@@ -223,7 +321,8 @@ nlohmann::json CycloneDxWriter::to_json(const CbomDocument& doc, CycloneDxSpec s
     std::unordered_set<std::string> seen_occ;
     for (const auto& occ : cc.occurrences) {
       const std::string ok =
-          occ.location + "|" + std::to_string(occ.offset) + "|" + occ.symbol + "|" + occ.context;
+          occ.location + "|" + std::to_string(occ.offset) + "|" + occ.symbol + "|" +
+          to_string(occ.method) + "|" + occ.context;
       if (seen_occ.insert(ok).second) {
         occ_arr.push_back(build_occurrence_json(occ));
       }
@@ -239,15 +338,28 @@ nlohmann::json CycloneDxWriter::to_json(const CbomDocument& doc, CycloneDxSpec s
     nlohmann::json custom_props = nlohmann::json::array();
     custom_props.push_back({{"name", "bin-cbom:asset-id"}, {"value", cc.asset_id}});
     custom_props.push_back({{"name", "bin-cbom:confidence"}, {"value", to_string(cc.max_confidence)}});
+    std::unordered_set<DetectionMethod> evidence_methods;
+    for (const auto& occ : cc.occurrences) {
+      if (evidence_methods.insert(occ.method).second) {
+        custom_props.push_back({{"name", "bin-cbom:evidence-kind"},
+                                {"value", evidence_kind(occ.method)}});
+      }
+    }
 
     if (cc.asset_type == CryptoAssetType::Algorithm) {
       nlohmann::json alg;
+      const bool reference_only = cc.reference_only();
+      if (reference_only) {
+        custom_props.push_back({{"name", "bin-cbom:reference-only"}, {"value", "true"}});
+      }
       if (cc.algorithm_info.has_value()) {
         const auto& info = *cc.algorithm_info;
         alg["primitive"] = map_primitive_for_spec(info.primitive, spec);
         if (is_1_7_plus && !info.family.empty()) {
           if (auto mapped_family = map_algorithm_family_1_7(info.family)) {
             alg["algorithmFamily"] = *mapped_family;
+          } else {
+            custom_props.push_back({{"name", "bin-cbom:algorithm-family"}, {"value", info.family}});
           }
         }
         if (!info.parameter_set.empty()) {
@@ -258,27 +370,39 @@ nlohmann::json CycloneDxWriter::to_json(const CbomDocument& doc, CycloneDxSpec s
             alg["curve"] = info.curve;
           } else if (auto mapped_curve = map_elliptic_curve_1_7(info.curve)) {
             alg["ellipticCurve"] = *mapped_curve;
+          } else {
+            custom_props.push_back({{"name", "bin-cbom:elliptic-curve"}, {"value", info.curve}});
           }
         }
         if (!info.mode.empty()) {
           alg["mode"] = map_mode_for_spec(info.mode);
         }
-        if (!info.padding.empty()) {
-          alg["padding"] = info.padding;
-        }
-        if (!cc.platforms.empty()) {
+        if (!reference_only && cc.platforms.size() == 1 &&
+            evidence_methods.contains(DetectionMethod::Symbol)) {
           alg["implementationPlatform"] = map_implementation_platform(cc.platforms.front());
         }
-        if (!info.functions.empty()) {
+        if (!reference_only && info.functions.size() == 1 &&
+            (evidence_methods.contains(DetectionMethod::Symbol) ||
+             evidence_methods.contains(DetectionMethod::ImportedSymbol))) {
           alg["cryptoFunctions"] = map_crypto_functions(info.functions);
         }
-        alg["classicalSecurityLevel"] = info.classical_security_bits;
-        alg["nistQuantumSecurityLevel"] = info.nist_quantum_level;
+        if (!reference_only) {
+          const bool unknown_strength =
+              info.parameter_set.empty() && (info.family == "RSA" || info.family == "AES" ||
+              info.family == "DH" || info.family == "ECDSA" || info.family == "ECDH" ||
+              info.family == "ML-KEM" || info.family == "ML-DSA" || info.family == "SLH-DSA");
+          if (!unknown_strength && info.classical_security_bits > 0) {
+            alg["classicalSecurityLevel"] = info.classical_security_bits;
+          }
+          if (!unknown_strength || info.quantum_safety == QuantumSafety::Vulnerable) {
+            alg["nistQuantumSecurityLevel"] = info.nist_quantum_level;
+          }
 
-        custom_props.push_back(
-            {{"name", "bin-cbom:quantum-safety"}, {"value", to_string(info.quantum_safety)}});
-        custom_props.push_back(
-            {{"name", "bin-cbom:deprecated"}, {"value", info.deprecated ? "true" : "false"}});
+          custom_props.push_back(
+              {{"name", "bin-cbom:quantum-safety"}, {"value", to_string(info.quantum_safety)}});
+          custom_props.push_back(
+              {{"name", "bin-cbom:deprecated"}, {"value", info.deprecated ? "true" : "false"}});
+        }
       } else {
         alg["primitive"] = "unknown";
       }
@@ -288,9 +412,16 @@ nlohmann::json CycloneDxWriter::to_json(const CbomDocument& doc, CycloneDxSpec s
       nlohmann::json cp;
       if (!cert.subject.empty()) cp["subjectName"] = cert.subject;
       if (!cert.issuer.empty()) cp["issuerName"] = cert.issuer;
-      if (!cert.serial_hex.empty()) cp["serialNumber"] = cert.serial_hex;
-      if (!cert.not_before.empty()) cp["notValidBefore"] = cert.not_before;
-      if (!cert.not_after.empty()) cp["notValidAfter"] = cert.not_after;
+      if (!cert.serial_hex.empty()) {
+        if (is_1_7_plus) {
+          cp["serialNumber"] = cert.serial_hex;
+        } else {
+          custom_props.push_back(
+              {{"name", "bin-cbom:certificate-serial-number"}, {"value", cert.serial_hex}});
+        }
+      }
+      if (is_valid_rfc3339_datetime(cert.not_before)) cp["notValidBefore"] = cert.not_before;
+      if (is_valid_rfc3339_datetime(cert.not_after)) cp["notValidAfter"] = cert.not_after;
       cp["certificateFormat"] = "X.509";
 
       const bool has_sig_ref =
@@ -312,7 +443,7 @@ nlohmann::json CycloneDxWriter::to_json(const CbomDocument& doc, CycloneDxSpec s
       } else {
         nlohmann::json related = nlohmann::json::array();
         if (has_sig_ref) {
-          related.push_back({{"type", "algorithm"}, {"ref", cc.cert_sig_algo_ref}});
+          related.push_back({{"type", "signature"}, {"ref", cc.cert_sig_algo_ref}});
         }
         if (has_pubkey_ref) {
           related.push_back({{"type", "publicKey"}, {"ref", cc.cert_pubkey_ref}});
@@ -326,13 +457,17 @@ nlohmann::json CycloneDxWriter::to_json(const CbomDocument& doc, CycloneDxSpec s
 
       crypto_props["certificateProperties"] = std::move(cp);
 
-      if (!cert.sha256_fingerprint.empty()) {
+      if (is_valid_sha256_hex(cert.sha256_fingerprint)) {
         comp["hashes"] =
             nlohmann::json::array({{{"alg", "SHA-256"}, {"content", cert.sha256_fingerprint}}});
       }
       if (!cert.signature_algorithm.empty()) {
         custom_props.push_back(
             {{"name", "bin-cbom:signature-algorithm"}, {"value", cert.signature_algorithm}});
+      }
+      if (!cert.signature_algorithm_oid.empty()) {
+        custom_props.push_back(
+            {{"name", "bin-cbom:signature-oid"}, {"value", cert.signature_algorithm_oid}});
       }
       if (!cert.public_key_algorithm.empty()) {
         custom_props.push_back(
@@ -342,17 +477,31 @@ nlohmann::json CycloneDxWriter::to_json(const CbomDocument& doc, CycloneDxSpec s
         custom_props.push_back(
             {{"name", "bin-cbom:public-key-bits"}, {"value", std::to_string(cert.public_key_bits)}});
       }
+      if (!cert.public_key_curve_oid.empty()) {
+        custom_props.push_back(
+            {{"name", "bin-cbom:public-key-curve-oid"}, {"value", cert.public_key_curve_oid}});
+      }
     } else if (cc.asset_type == CryptoAssetType::RelatedCryptoMaterial &&
                cc.key_material.has_value()) {
       const auto& km = *cc.key_material;
       nlohmann::json rcmp = {
-          {"type", km.type},
-          {"format", km.format},
+          {"type", km.type.empty() ? "other" : km.type},
           {"state", "active"},
       };
+      if (!km.format.empty()) {
+        rcmp["format"] = km.format;
+      }
+      if (km.size_bits > 0) {
+        rcmp["size"] = km.size_bits;
+      }
       if (!cc.key_material_algo_ref.empty() &&
           valid_refs.find(cc.key_material_algo_ref) != valid_refs.end()) {
-        rcmp["algorithmRef"] = cc.key_material_algo_ref;
+        if (spec == CycloneDxSpec::V1_6) {
+          rcmp["algorithmRef"] = cc.key_material_algo_ref;
+        } else {
+          rcmp["relatedCryptographicAssets"] = nlohmann::json::array(
+              {{{"type", "algorithm"}, {"ref", cc.key_material_algo_ref}}});
+        }
       }
       crypto_props["relatedCryptoMaterialProperties"] = std::move(rcmp);
     } else if (cc.asset_type == CryptoAssetType::Protocol) {
@@ -384,7 +533,7 @@ nlohmann::json CycloneDxWriter::to_json(const CbomDocument& doc, CycloneDxSpec s
 }
 
 std::string CycloneDxWriter::serialize(const CbomDocument& doc, CycloneDxSpec spec, int indent) {
-  return to_json(doc, spec).dump(indent);
+  return to_json(doc, spec).dump(indent, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 }  // namespace bin_cbom

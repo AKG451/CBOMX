@@ -1,5 +1,5 @@
-name: 'bin-cbom Cryptographic BOM Scanner'
-description: 'Zero-friction binary, static-library, container, and firmware CBOM generator (CycloneDX 1.7/2.0, EO 14412 / CNSA 2.0, RBI Q-SAFE, SARIF 2.1.0)'
+name: 'cbomx Cryptographic BOM Scanner'
+description: 'Inventory cryptography in binaries, containers, and firmware with CycloneDX CBOMs and SARIF policy findings'
 
 inputs:
   target:
@@ -10,7 +10,7 @@ inputs:
     required: false
     default: '1.7'
   policy:
-    description: 'Compliance policy profile (none, eo-14412, rbi-qsafe, all)'
+    description: 'Migration policy profile (none, eo-14412, rbi-qsafe, all)'
     required: false
     default: 'all'
   format:
@@ -33,6 +33,14 @@ inputs:
     description: 'Fail with exit code 3 if Shor-vulnerable asymmetric crypto is detected'
     required: false
     default: 'false'
+  strict:
+    description: 'Fail with exit code 4 on partial or unsupported inspection'
+    required: false
+    default: 'true'
+  release-version:
+    description: 'Exact release tag to install (defaults to the action ref when it is an exact release tag)'
+    required: false
+    default: ''
   raw:
     description: 'Force raw firmware/blob constant and OID scanning fallback'
     required: false
@@ -41,8 +49,16 @@ inputs:
     description: 'Number of worker threads for directory/container scans'
     required: false
     default: ''
+  waiver:
+    description: 'Optional path to a JSON waiver/suppression file (or newline-separated list of waiver files)'
+    required: false
+    default: ''
+  baseline:
+    description: 'Optional path to a baseline CycloneDX CBOM JSON file for diff/PR gating'
+    required: false
+    default: ''
   extra-args:
-    description: 'Additional CLI arguments passed to bin-cbom scan'
+    description: 'Additional CLI arguments passed to cbomx scan'
     required: false
     default: ''
 
@@ -54,47 +70,103 @@ outputs:
     description: 'Path to generated SARIF 2.1.0 file'
     value: ${{ steps.run-scan.outputs.sarif-path }}
   exit-code:
-    description: 'Exit code returned by bin-cbom'
+    description: 'Exit code returned by cbomx'
     value: ${{ steps.run-scan.outputs.exit-code }}
 
 runs:
   using: 'composite'
   steps:
-    - name: Cache bin-cbom binary
-      id: cache-bin-cbom
-      uses: actions/cache@v4
-      with:
-        path: ${{ github.action_path }}/.bin-cbom-cache
-        key: bin-cbom-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('{0}/CMakeLists.txt', github.action_path), format('{0}/src/**', github.action_path), format('{0}/include/**', github.action_path)) }}
-
-    - name: Build bin-cbom on cache miss
-      if: steps.cache-bin-cbom.outputs.cache-hit != 'true'
+    - name: Install CBOMx
+      id: install
       shell: bash
+      env:
+        ACTION_REF: ${{ github.action_ref }}
+        ACTION_REPOSITORY: ${{ github.action_repository }}
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_RELEASE: ${{ inputs.release-version }}
       run: |
         set -euo pipefail
-        if [[ "${{ runner.os }}" == "Linux" ]]; then
-          if ! command -v cmake >/dev/null 2>&1 || [ ! -f /usr/include/nlohmann/json.hpp ]; then
-            sudo apt-get update
-            sudo apt-get install -y cmake ninja-build nlohmann-json3-dev zlib1g-dev libzstd-dev liblzma-dev
-          fi
-        elif [[ "${{ runner.os }}" == "macOS" ]]; then
-          brew install cmake nlohmann-json zstd xz || true
+        INSTALL_DIR="$(mktemp -d)"
+        EXACT_TAG='^v[0-9]+[.][0-9]+[.][0-9]+([.-][A-Za-z0-9.-]+)?$'
+        TAG="$INPUT_RELEASE"
+        if [[ -z "$TAG" && "$ACTION_REF" =~ $EXACT_TAG ]]; then
+          TAG="$ACTION_REF"
         fi
+        if [[ -n "$TAG" ]]; then
+          if [[ ! "$TAG" =~ $EXACT_TAG || -z "$ACTION_REPOSITORY" ]]; then
+            echo "Use an exact release tag, such as v0.1.0, with the published action." >&2
+            exit 1
+          fi
+          case "$RUNNER_OS/$RUNNER_ARCH" in
+            Linux/X64) platform=linux-amd64 ;;
+            Linux/ARM64) platform=linux-arm64 ;;
+            macOS/X64) platform=darwin-amd64 ;;
+            macOS/ARM64) platform=darwin-arm64 ;;
+            Windows/X64) platform=windows-amd64 ;;
+            *) echo "No CBOMx release for $RUNNER_OS/$RUNNER_ARCH" >&2; exit 1 ;;
+          esac
+          ext=tar.gz
+          if [[ "$RUNNER_OS" == Windows ]]; then ext=zip; fi
+          archive="cbomx-${TAG#v}-$platform.$ext"
+          release="${GITHUB_SERVER_URL}/${ACTION_REPOSITORY}/releases/download/$TAG"
+          (
+            cd "$INSTALL_DIR"
+            curl -fsSL --retry 3 "$release/$archive" -o "$archive"
+            curl -fsSL --retry 3 "$release/SHA256SUMS" -o SHA256SUMS
+            expected=$(awk -v file="$archive" '$2 == file {print $1}' SHA256SUMS)
+            if [[ ! "$expected" =~ ^[[:xdigit:]]{64}$ ]]; then
+              echo "Missing or ambiguous release checksum for $archive" >&2
+              exit 1
+            fi
+            if command -v sha256sum >/dev/null; then
+              actual=$(sha256sum "$archive")
+            else
+              actual=$(shasum -a 256 "$archive")
+            fi
+            if [[ "${actual%% *}" != "$expected" ]]; then
+              echo "Release checksum verification failed for $archive" >&2
+              exit 1
+            fi
+            if [[ "$ext" == zip ]]; then
+              unzip -p "$archive" cbomx.exe > cbomx.exe
+              chmod +x cbomx.exe
+            else
+              tar -xOf "$archive" ./cbomx > cbomx
+              chmod +x cbomx
+            fi
+          )
+          BIN="$INSTALL_DIR/cbomx"
+          if [[ "$ext" == zip ]]; then BIN="$BIN.exe"; fi
+        else
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            if ! command -v cmake >/dev/null || ! pkg-config --exists zlib || [[ ! -f /usr/include/nlohmann/json.hpp ]]; then
+              sudo apt-get update
+              sudo apt-get install -y cmake ninja-build nlohmann-json3-dev zlib1g-dev libzstd-dev liblzma-dev
+            fi
+          elif [[ "$RUNNER_OS" == macOS ]]; then
+            brew install cmake nlohmann-json zstd xz
+          else
+            echo "Use an exact CBOMx release tag on Windows." >&2
+            exit 1
+          fi
 
-        BUILD_DIR="${{ runner.temp }}/bin-cbom-build"
-        cmake -S "${{ github.action_path }}" -B "$BUILD_DIR" \
-          -DCMAKE_BUILD_TYPE=Release \
-          -DBIN_CBOM_BUILD_TESTS=OFF
-        JOBS="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)"
-        cmake --build "$BUILD_DIR" -j"$JOBS"
-        mkdir -p "${{ github.action_path }}/.bin-cbom-cache"
-        cp "$BUILD_DIR/bin-cbom" "${{ github.action_path }}/.bin-cbom-cache/bin-cbom"
-        chmod +x "${{ github.action_path }}/.bin-cbom-cache/bin-cbom"
+          BUILD_DIR="$INSTALL_DIR/build"
+          cmake -S "$ACTION_PATH" -B "$BUILD_DIR" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBIN_CBOM_BUILD_TESTS=OFF
+          JOBS="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)"
+          cmake --build "$BUILD_DIR" -j"$JOBS"
+          BIN="$BUILD_DIR/cbomx"
+        fi
+        "$BIN" --version
+        echo "binary=$BIN" >> "$GITHUB_OUTPUT"
 
-    - name: Run bin-cbom scan
+    - name: Run cbomx scan
       id: run-scan
       shell: bash
       env:
+        BIN: ${{ steps.install.outputs.binary }}
+        INPUT_STRICT: ${{ inputs.strict }}
         INPUT_TARGET: ${{ inputs.target }}
         INPUT_SPEC: ${{ inputs.spec }}
         INPUT_POLICY: ${{ inputs.policy }}
@@ -105,10 +177,11 @@ runs:
         INPUT_FAIL_QV: ${{ inputs.fail-on-quantum-vulnerable }}
         INPUT_RAW: ${{ inputs.raw }}
         INPUT_THREADS: ${{ inputs.threads }}
+        INPUT_WAIVER: ${{ inputs.waiver }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
         INPUT_EXTRA_ARGS: ${{ inputs.extra-args }}
       run: |
         set -euo pipefail
-        BIN="${{ github.action_path }}/.bin-cbom-cache/bin-cbom"
         ARGS=(
           "--spec" "$INPUT_SPEC"
           "--policy" "$INPUT_POLICY"
@@ -126,15 +199,29 @@ runs:
         if [[ "$INPUT_FAIL_QV" == "true" ]]; then
           ARGS+=("--fail-on-quantum-vulnerable")
         fi
+        if [[ "$INPUT_STRICT" == "true" ]]; then
+          ARGS+=("--strict")
+        fi
         if [[ "$INPUT_RAW" == "true" ]]; then
           ARGS+=("--raw")
         fi
         if [[ -n "$INPUT_THREADS" ]]; then
           ARGS+=("--threads" "$INPUT_THREADS")
         fi
+        if [[ -n "$INPUT_WAIVER" ]]; then
+          while IFS= read -r wpath; do
+            wpath="${wpath#"${wpath%%[![:space:]]*}"}"
+            wpath="${wpath%"${wpath##*[![:space:]]}"}"
+            if [[ -n "$wpath" ]]; then
+              ARGS+=("--waiver" "$wpath")
+            fi
+          done <<< "$INPUT_WAIVER"
+        fi
+        if [[ -n "$INPUT_BASELINE" ]]; then
+          ARGS+=("--baseline" "$INPUT_BASELINE")
+        fi
         if [[ -n "$INPUT_EXTRA_ARGS" ]]; then
-          # shellcheck disable=SC2206
-          EXTRA=($INPUT_EXTRA_ARGS)
+          read -r -a EXTRA <<< "$INPUT_EXTRA_ARGS"
           ARGS+=("${EXTRA[@]}")
         fi
 

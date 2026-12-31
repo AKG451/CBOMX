@@ -24,4 +24,7 @@ out/
 # Generated test artifacts & temporary output
 tests/fixtures/generated/
 *.cbom.json
+!examples/*.cbom.json
 Testing/
+__pycache__/
+*.py[cod]

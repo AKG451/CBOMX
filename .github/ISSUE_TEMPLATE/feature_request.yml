@@ -1,0 +1,46 @@
+name: Feature Request
+description: Propose a new parser, cryptographic signature/OID, compliance rule, or CLI capability
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Feature Area
+      options:
+        - Binary Parser (ELF / PE / Mach-O / ar)
+        - Cryptographic Scanner (Symbols / OIDs / Constants / Certs / Protocols)
+        - Container or Firmware Inspection
+        - CycloneDX Schema / CBOM Output
+        - Compliance Policy / Waivers / Baseline Diff
+        - CLI / GitHub Action / Release Packaging
+        - Documentation
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What use case or cryptographic visibility gap does this feature address?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the desired CLI flags, detection behavior, schema fields, or output format.
+    validations:
+      required: true
+  - type: textarea
+    id: references
+    attributes:
+      label: Standards, OIDs, or References
+      description: Link relevant RFCs, NIST FIPS/SP documents, CycloneDX schema fields, EO 14412 / CNSA 2.0, or RBI Q-SAFE guidance if applicable.
+    validations:
+      required: false
+  - type: checkboxes
+    id: contribution
+    attributes:
+      label: Contribution Interest
+      options:
+        - label: I would be interested in submitting a pull request for this feature.

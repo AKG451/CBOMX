@@ -72,7 +72,8 @@ std::vector<ArtifactScanResult> BinaryScanner::scan_buffer(std::span<const uint8
   std::vector<ArtifactScanResult> results;
 
   if (ArParser::is_ar(data)) {
-    const auto members = ArParser::parse(data);
+    bool complete = false;
+    const auto members = ArParser::parse(data, &complete);
     ArtifactScanResult res;
     res.target_id = std::string(virtual_path);
     res.display_name = std::filesystem::path(virtual_path).filename().string();
@@ -81,7 +82,7 @@ std::vector<ArtifactScanResult> BinaryScanner::scan_buffer(std::span<const uint8
     res.size_bytes = data.size();
     res.format = BinaryFormat::Archive;
 
-    bool scanned = false;
+    if (!complete) res.warnings.push_back("Incomplete static archive: " + std::string(virtual_path));
     std::unordered_set<std::string> seen_deps;
     std::unordered_set<std::string> seen_warnings;
     std::unordered_set<std::string> seen_findings;
@@ -93,7 +94,6 @@ std::vector<ArtifactScanResult> BinaryScanner::scan_buffer(std::span<const uint8
       auto sub_bins = BinaryParser::parse(member.data, member_loc);
 
       if (!sub_bins.empty()) {
-        scanned = true;
         for (const auto& bin : sub_bins) {
           if (bin.arch != Architecture::Unknown) {
             if (res.arch == Architecture::Unknown) {
@@ -126,7 +126,9 @@ std::vector<ArtifactScanResult> BinaryScanner::scan_buffer(std::span<const uint8
         }
       } else {
         // Non-ELF/Mach-O/PE archive member (e.g., COFF .obj): run raw scanners
-        scanned = true;
+        if (BinaryParser::sniff_format(member.data) != BinaryFormat::Unknown) {
+          res.warnings.push_back("Unable to parse archive member: " + member_loc);
+        }
         append_dedup_findings(res.findings, oid_scanner_.scan(member.data, nullptr, member_loc),
                               seen_findings);
         append_dedup_findings(res.findings, constant_scanner_.scan(member.data, nullptr, member_loc),
@@ -138,9 +140,7 @@ std::vector<ArtifactScanResult> BinaryScanner::scan_buffer(std::span<const uint8
       }
     }
 
-    if (scanned) {
-      results.push_back(std::move(res));
-    }
+    results.push_back(std::move(res));
     return results;
   }
 

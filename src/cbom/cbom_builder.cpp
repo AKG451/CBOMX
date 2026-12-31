@@ -131,8 +131,7 @@ std::string ensure_algorithm_component(
     cc.asset_id = asset_id;
     cc.asset_type = CryptoAssetType::Algorithm;
     cc.name = resolved.has_value() ? resolved->name : asset_id;
-    cc.oid = !oid.empty() ? std::string(oid)
-                          : (resolved.has_value() ? resolved->primary_oid : std::string{});
+    cc.oid = resolved && !resolved->primary_oid.empty() ? resolved->primary_oid : std::string(oid);
     cc.max_confidence = conf;
     cc.algorithm_info = std::move(resolved);
     doc.crypto_assets.push_back(std::move(cc));
@@ -160,6 +159,13 @@ std::string ensure_algorithm_component(
 
 }  // namespace
 
+bool CbomCryptoComponent::reference_only() const {
+  return !occurrences.empty() &&
+         std::all_of(occurrences.begin(), occurrences.end(), [](const auto& occ) {
+           return is_identifier_reference(occ.method);
+         });
+}
+
 CbomDocument CbomBuilder::build(const TargetScanReport& report) {
   CbomDocument doc;
   doc.serial_number = "urn:uuid:" + generate_uuid_v4();
@@ -168,6 +174,7 @@ CbomDocument CbomBuilder::build(const TargetScanReport& report) {
   doc.target_type = report.target_type.empty() ? "application" : report.target_type;
   doc.target_bom_ref = "target-" + generate_deterministic_uuid("target", doc.target_name);
   doc.warnings = report.warnings;
+  doc.coverage = report.coverage();
 
   const auto& catalog = CryptoCatalog::instance();
   std::unordered_map<std::string, size_t> crypto_index;
@@ -175,6 +182,7 @@ CbomDocument CbomBuilder::build(const TargetScanReport& report) {
   used_bom_refs.insert(doc.target_bom_ref);
 
   for (const auto& art : report.artifacts) {
+    doc.warnings.insert(doc.warnings.end(), art.warnings.begin(), art.warnings.end());
     CbomArtifactComponent comp;
     comp.bom_ref =
         make_unique_bom_ref("artifact", art.target_id + ":" + art.sha256, used_bom_refs);
@@ -302,6 +310,7 @@ CbomDocument CbomBuilder::build(const TargetScanReport& report) {
             km.type = "public-key";
             km.format = "DER";
             km.label = "X.509 SubjectPublicKeyInfo";
+            km.size_bits = cert.public_key_bits;
             pkc.key_material = std::move(km);
             pkc.key_material_algo_ref = pk_algo_ref;
             doc.crypto_assets.push_back(std::move(pkc));
@@ -341,7 +350,8 @@ CbomDocument CbomBuilder::build(const TargetScanReport& report) {
       ++doc.summary.certificates_count;
     } else if (cc.asset_type == CryptoAssetType::RelatedCryptoMaterial) {
       ++doc.summary.key_material_count;
-    } else if (cc.asset_type == CryptoAssetType::Algorithm && cc.algorithm_info.has_value()) {
+    } else if (cc.asset_type == CryptoAssetType::Algorithm && cc.algorithm_info.has_value() &&
+               !cc.reference_only()) {
       const auto& info = *cc.algorithm_info;
       if (info.deprecated || info.quantum_safety == QuantumSafety::Broken) {
         ++doc.summary.deprecated_count;

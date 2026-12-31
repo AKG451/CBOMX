@@ -1,0 +1,133 @@
+{
+  "$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
+  "bomFormat": "CycloneDX",
+  "components": [
+    {
+      "bom-ref": "artifact-5f6a4295-8d10-51ce-8263-61ee036dc1e9",
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "b83a43740964fc565d772e3fc4aea25570cdd1eae6dc7e106c900bd164c1b7d0"
+        }
+      ],
+      "name": "sha1-demo",
+      "properties": [
+        {
+          "name": "bin-cbom:path",
+          "value": "./sha1-demo"
+        },
+        {
+          "name": "bin-cbom:format",
+          "value": "ELF"
+        },
+        {
+          "name": "bin-cbom:arch",
+          "value": "x86_64"
+        },
+        {
+          "name": "bin-cbom:size_bytes",
+          "value": "16016"
+        },
+        {
+          "name": "bin-cbom:shared-library-dependency",
+          "value": "libcrypto.so.3"
+        },
+        {
+          "name": "bin-cbom:shared-library-dependency",
+          "value": "libc.so.6"
+        }
+      ],
+      "type": "application"
+    },
+    {
+      "bom-ref": "crypto-396115dc-e655-5611-8438-af0690248e93",
+      "cryptoProperties": {
+        "algorithmProperties": {
+          "algorithmFamily": "SHA-1",
+          "cryptoFunctions": [
+            "digest"
+          ],
+          "nistQuantumSecurityLevel": 0,
+          "parameterSetIdentifier": "160",
+          "primitive": "hash"
+        },
+        "assetType": "algorithm",
+        "oid": "1.3.14.3.2.26"
+      },
+      "evidence": {
+        "occurrences": [
+          {
+            "additionalContext": "method=imported-symbol; confidence=high; evidence=external-dependency; section=.dynsym; matched symbol 'SHA1'",
+            "location": "./sha1-demo",
+            "symbol": "SHA1"
+          }
+        ]
+      },
+      "name": "SHA-1",
+      "properties": [
+        {
+          "name": "bin-cbom:asset-id",
+          "value": "SHA-1"
+        },
+        {
+          "name": "bin-cbom:confidence",
+          "value": "high"
+        },
+        {
+          "name": "bin-cbom:evidence-kind",
+          "value": "external-dependency"
+        },
+        {
+          "name": "bin-cbom:quantum-safety",
+          "value": "deprecated-broken"
+        },
+        {
+          "name": "bin-cbom:deprecated",
+          "value": "true"
+        }
+      ],
+      "type": "cryptographic-asset"
+    }
+  ],
+  "dependencies": [
+    {
+      "dependsOn": [
+        "crypto-396115dc-e655-5611-8438-af0690248e93"
+      ],
+      "ref": "artifact-5f6a4295-8d10-51ce-8263-61ee036dc1e9"
+    },
+    {
+      "dependsOn": [
+        "artifact-5f6a4295-8d10-51ce-8263-61ee036dc1e9"
+      ],
+      "ref": "target-ca3ca9a9-a017-5f7b-906c-b5a866c283ec"
+    }
+  ],
+  "metadata": {
+    "component": {
+      "bom-ref": "target-ca3ca9a9-a017-5f7b-906c-b5a866c283ec",
+      "name": "sha1-demo",
+      "type": "application"
+    },
+    "properties": [
+      {
+        "name": "bin-cbom:scan-coverage",
+        "value": "complete"
+      }
+    ],
+    "timestamp": "2026-12-31T13:37:31Z",
+    "tools": {
+      "components": [
+        {
+          "description": "Open-source binary, container, and firmware CBOM generator",
+          "name": "cbomx",
+          "type": "application",
+          "version": "0.1.0-alpha.1"
+        }
+      ]
+    }
+  },
+  "serialNumber": "urn:uuid:9206602d-bb53-4710-9ac9-912425ab4a76",
+  "specVersion": "1.7",
+  "version": 1
+}

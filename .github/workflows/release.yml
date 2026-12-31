@@ -1,0 +1,332 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  metadata:
+    name: Verify source version
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Derive release metadata
+        id: version
+        shell: bash
+        run: |
+          version=$(sed -nE 's/^set\(CBOMX_VERSION "([^"]+)"\)$/\1/p' CMakeLists.txt)
+          pattern='^[0-9]+[.][0-9]+[.][0-9]+(-[[:alnum:]]+([.-][[:alnum:]]+)*)?$'
+          if [[ ! "$version" =~ $pattern ]]; then
+            echo "CBOMX_VERSION must contain a release version" >&2
+            exit 1
+          fi
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "Tag $GITHUB_REF_NAME does not match the source version v$version" >&2
+            exit 1
+          fi
+          prerelease=false
+          if [[ "$version" == *-* ]]; then prerelease=true; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+
+  validation:
+    name: Validate release candidate
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: [metadata, validation]
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-amd64
+            os: ubuntu-22.04
+            platform: linux
+            archive_ext: tar.gz
+          - target: linux-arm64
+            os: ubuntu-24.04-arm
+            platform: linux
+            archive_ext: tar.gz
+          - target: darwin-arm64
+            os: macos-15
+            platform: macos
+            osx_arch: arm64
+            archive_ext: tar.gz
+          - target: darwin-amd64
+            os: macos-15-intel
+            platform: macos
+            osx_arch: x86_64
+            archive_ext: tar.gz
+          - target: windows-amd64
+            os: windows-2022
+            platform: windows
+            archive_ext: zip
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build nlohmann-json3-dev \
+            zlib1g-dev libzstd-dev liblzma-dev binutils
+
+      - name: Configure and build (Linux static)
+        if: matrix.platform == 'linux'
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBIN_CBOM_STATIC_LINK=ON \
+            -DBIN_CBOM_BUILD_TESTS=OFF
+          cmake --build build
+
+      - name: Verify Linux static binary
+        if: matrix.platform == 'linux'
+        run: |
+          ldd_out=$(ldd ./build/cbomx 2>&1 || true)
+          echo "$ldd_out"
+          echo "$ldd_out" | grep -q "not a dynamic executable"
+          readelf_out=$(readelf -d ./build/cbomx 2>&1)
+          echo "$readelf_out"
+          if echo "$readelf_out" | grep -qE "NEEDED|Dynamic section at offset"; then
+            echo "ERROR: Dynamic section or NEEDED libraries found in static binary"
+            exit 1
+          fi
+          test "$(./build/cbomx --version)" = "cbomx ${{ needs.metadata.outputs.version }}"
+
+      - name: Install macOS dependencies
+        if: matrix.platform == 'macos'
+        run: |
+          brew update
+          brew install cmake ninja nlohmann-json zlib zstd xz
+
+      - name: Configure and build (macOS static deps)
+        if: matrix.platform == 'macos'
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=${{ matrix.osx_arch }} \
+            -DBIN_CBOM_STATIC_LINK=ON \
+            -DBIN_CBOM_BUILD_TESTS=OFF \
+            -DZLIB_ROOT="$(brew --prefix zlib)"
+          cmake --build build
+
+      - name: Verify macOS binary has no Homebrew/local dylib dependencies
+        if: matrix.platform == 'macos'
+        run: |
+          otool -L ./build/cbomx
+          if otool -L ./build/cbomx | grep -E "(/opt/homebrew|/usr/local)"; then
+            echo "ERROR: Unexpected /opt/homebrew or /usr/local dynamic library dependency"
+            exit 1
+          fi
+          test "$(./build/cbomx --version)" = "cbomx ${{ needs.metadata.outputs.version }}"
+
+      - name: Install Windows dependencies via vcpkg
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install `
+            nlohmann-json:x64-windows-static `
+            zlib:x64-windows-static `
+            zstd:x64-windows-static `
+            liblzma:x64-windows-static
+
+      - name: Configure and build (Windows static)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          cmake -S . -B build `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static `
+            -DBIN_CBOM_STATIC_LINK=ON `
+            -DBIN_CBOM_BUILD_TESTS=OFF
+          cmake --build build --config Release
+          $version = .\build\Release\cbomx.exe --version
+          if ($LASTEXITCODE -ne 0 -or $version -ne "cbomx ${{ needs.metadata.outputs.version }}") {
+            throw "Unexpected packaged version: $version"
+          }
+
+      - name: Package Unix archive
+        if: matrix.platform != 'windows'
+        run: |
+          mkdir -p dist staging
+          cp ./build/cbomx staging/cbomx
+          chmod +x staging/cbomx
+          if [ -f LICENSE ]; then cp LICENSE staging/; fi
+          if [ -f README.md ]; then cp README.md staging/; fi
+          tar -C staging -czf "dist/cbomx-${{ needs.metadata.outputs.version }}-${{ matrix.target }}.tar.gz" .
+
+      - name: Package Windows archive
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist, staging | Out-Null
+          Copy-Item .\build\Release\cbomx.exe staging\cbomx.exe
+          if (Test-Path LICENSE) { Copy-Item LICENSE staging\ }
+          if (Test-Path README.md) { Copy-Item README.md staging\ }
+          Compress-Archive -Path staging\* -DestinationPath "dist/cbomx-${{ needs.metadata.outputs.version }}-${{ matrix.target }}.zip" -Force
+
+      - name: Upload release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/cbomx-${{ needs.metadata.outputs.version }}-${{ matrix.target }}.${{ matrix.archive_ext }}
+          if-no-files-found: error
+
+  install:
+    name: Verify packaged install (${{ matrix.target }})
+    needs: [metadata, build]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: linux-amd64, os: ubuntu-22.04}
+          - {target: linux-arm64, os: ubuntu-24.04-arm}
+          - {target: darwin-arm64, os: macos-15}
+          - {target: darwin-amd64, os: macos-15-intel}
+          - {target: windows-amd64, os: windows-2022}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist
+
+      - name: Test Unix package on a fresh runner
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          VERSION: ${{ needs.metadata.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir unpack
+          tar -xzf "dist/cbomx-$VERSION-$TARGET.tar.gz" -C unpack
+          test "$(./unpack/cbomx --version)" = "cbomx $VERSION"
+          ./unpack/cbomx scan ./unpack/cbomx --strict --quiet -o self.cbom.json
+          ./unpack/cbomx check self.cbom.json --strict --policy none
+
+      - name: Test Windows package on a fresh runner
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          Expand-Archive "dist/cbomx-$env:VERSION-windows-amd64.zip" -DestinationPath unpack
+          $version = .\unpack\cbomx.exe --version
+          if ($LASTEXITCODE -ne 0 -or $version -ne "cbomx $env:VERSION") {
+            throw "Unexpected packaged version: $version"
+          }
+          .\unpack\cbomx.exe scan .\unpack\cbomx.exe --strict --quiet -o self.cbom.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\unpack\cbomx.exe check self.cbom.json --strict --policy none
+
+  release:
+    name: Attest, sign and publish
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [metadata, install]
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download release archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+
+      - name: Generate CycloneDX SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          path: .
+          format: cyclonedx-json
+          upload-artifact: false
+          upload-release-assets: false
+          output-file: dist/cbomx-${{ needs.metadata.outputs.version }}-sbom.cdx.json
+
+      - name: Generate self-scanned CBOM
+        run: |
+          VERSION="${{ needs.metadata.outputs.version }}"
+          mkdir -p /tmp/cbom-self
+          tar -xzf "dist/cbomx-${VERSION}-linux-amd64.tar.gz" -C /tmp/cbom-self
+          (cd /tmp/cbom-self && ./cbomx scan ./cbomx --spec 1.7 -o "${GITHUB_WORKSPACE}/dist/cbomx-${VERSION}-linux-amd64.cbom.json")
+
+      - name: Generate SHA256SUMS
+        run: |
+          VERSION="${{ needs.metadata.outputs.version }}"
+          (
+            cd dist
+            sha256sum \
+              "cbomx-${VERSION}-linux-amd64.tar.gz" \
+              "cbomx-${VERSION}-linux-arm64.tar.gz" \
+              "cbomx-${VERSION}-darwin-arm64.tar.gz" \
+              "cbomx-${VERSION}-darwin-amd64.tar.gz" \
+              "cbomx-${VERSION}-windows-amd64.zip" \
+              "cbomx-${VERSION}-sbom.cdx.json" \
+              "cbomx-${VERSION}-linux-amd64.cbom.json" \
+              > SHA256SUMS
+          )
+          cat dist/SHA256SUMS
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign release artifacts with Cosign (keyless Sigstore)
+        run: |
+          VERSION="${{ needs.metadata.outputs.version }}"
+          for f in \
+            "dist/SHA256SUMS" \
+            "dist/cbomx-${VERSION}-linux-amd64.tar.gz" \
+            "dist/cbomx-${VERSION}-linux-arm64.tar.gz" \
+            "dist/cbomx-${VERSION}-darwin-arm64.tar.gz" \
+            "dist/cbomx-${VERSION}-darwin-amd64.tar.gz" \
+            "dist/cbomx-${VERSION}-windows-amd64.zip" \
+            "dist/cbomx-${VERSION}-sbom.cdx.json" \
+            "dist/cbomx-${VERSION}-linux-amd64.cbom.json"; do
+            cosign sign-blob --yes --bundle "${f}.sigstore.json" "${f}"
+          done
+
+      - name: Generate SLSA Build Provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/cbomx-${{ needs.metadata.outputs.version }}-linux-amd64.tar.gz
+            dist/cbomx-${{ needs.metadata.outputs.version }}-linux-arm64.tar.gz
+            dist/cbomx-${{ needs.metadata.outputs.version }}-darwin-arm64.tar.gz
+            dist/cbomx-${{ needs.metadata.outputs.version }}-darwin-amd64.tar.gz
+            dist/cbomx-${{ needs.metadata.outputs.version }}-windows-amd64.zip
+            dist/cbomx-${{ needs.metadata.outputs.version }}-sbom.cdx.json
+            dist/cbomx-${{ needs.metadata.outputs.version }}-linux-amd64.cbom.json
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          prerelease: ${{ needs.metadata.outputs.prerelease }}
+          fail_on_unmatched_files: true
+          files: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/SHA256SUMS
+            dist/*.sigstore.json
+            dist/*.cdx.json
+            dist/*.cbom.json

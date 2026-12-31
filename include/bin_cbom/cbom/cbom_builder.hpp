@@ -43,6 +43,8 @@ struct CbomCryptoComponent {
   std::string cert_pk_algo_ref;
   std::string cert_pubkey_ref;
   std::string key_material_algo_ref;
+
+  bool reference_only() const;
 };
 
 struct CbomDocument {
@@ -55,6 +57,7 @@ struct CbomDocument {
   std::vector<CbomArtifactComponent> artifacts;
   std::vector<CbomCryptoComponent> crypto_assets;
   ScanSummary summary;
+  ScanCoverage coverage = ScanCoverage::Complete;
   std::vector<std::string> warnings;
 };
 

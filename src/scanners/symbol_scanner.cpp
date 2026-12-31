@@ -20,6 +20,7 @@ struct SymbolRule {
   bool require_boundary = false;
   CryptoAssetType asset_type = CryptoAssetType::Algorithm;
   std::string_view protocol_version = "";
+  bool exact_match = false;
 };
 
 bool icontains(std::string_view haystack, std::string_view needle) {
@@ -64,6 +65,7 @@ bool contains_with_boundary(std::string_view haystack, std::string_view needle, 
 }
 
 bool matches_rule(std::string_view haystack, const SymbolRule& rule) {
+  if (rule.exact_match) return haystack == rule.pattern;
   if (rule.require_boundary) {
     return contains_with_boundary(haystack, rule.pattern, rule.case_sensitive);
   }
@@ -94,50 +96,42 @@ const std::vector<SymbolRule>& get_symbol_rules() {
       // =====================================================================
       {"ml_kem_512", "ML-KEM-512", Confidence::High, false},
       {"mlkem512", "ML-KEM-512", Confidence::High, false},
-      {"kyber512", "ML-KEM-512", Confidence::High, false},
       {"ml_kem_768", "ML-KEM-768", Confidence::High, false},
       {"mlkem768", "ML-KEM-768", Confidence::High, false},
-      {"kyber768", "ML-KEM-768", Confidence::High, false},
-      {"DecapsulationKey768", "ML-KEM-768", Confidence::High, true},
-      {"EncapsulationKey768", "ML-KEM-768", Confidence::High, true},
-      {"GenerateKey768", "ML-KEM-768", Confidence::High, true},
       {"ml_kem_1024", "ML-KEM-1024", Confidence::High, false},
       {"mlkem1024", "ML-KEM-1024", Confidence::High, false},
-      {"kyber1024", "ML-KEM-1024", Confidence::High, false},
-      {"DecapsulationKey1024", "ML-KEM-1024", Confidence::High, true},
-      {"EncapsulationKey1024", "ML-KEM-1024", Confidence::High, true},
-      {"GenerateKey1024", "ML-KEM-1024", Confidence::High, true},
       {"OQS_KEM_ml_kem", "ML-KEM", Confidence::High, false},
-      {"OQS_KEM_alg_", "ML-KEM", Confidence::High, true},
       {"MLKEM_", "ML-KEM", Confidence::High, true},
+      {"/mlkem.GenerateKey768", "ML-KEM-768", Confidence::High, true},
+      {"/mlkem.GenerateKey1024", "ML-KEM-1024", Confidence::High, true},
       {"crypto/mlkem.", "ML-KEM", Confidence::High, true},
       {"pqcrypto_mlkem", "ML-KEM", Confidence::High, false},
-      {"pqcrypto_kyber", "ML-KEM", Confidence::High, false},
       {"pqcrystals_mlkem", "ML-KEM", Confidence::High, false},
-      {"pqcrystals_kyber", "ML-KEM", Confidence::High, false},
 
       {"ml_dsa_44", "ML-DSA-44", Confidence::High, false},
       {"mldsa44", "ML-DSA-44", Confidence::High, false},
-      {"dilithium2", "ML-DSA-44", Confidence::High, false},
       {"ml_dsa_65", "ML-DSA-65", Confidence::High, false},
       {"mldsa65", "ML-DSA-65", Confidence::High, false},
-      {"dilithium3", "ML-DSA-65", Confidence::High, false},
       {"ml_dsa_87", "ML-DSA-87", Confidence::High, false},
       {"mldsa87", "ML-DSA-87", Confidence::High, false},
-      {"dilithium5", "ML-DSA-87", Confidence::High, false},
       {"OQS_SIG_ml_dsa", "ML-DSA", Confidence::High, false},
-      {"OQS_SIG_alg_", "ML-DSA", Confidence::High, true},
       {"pqcrypto_mldsa", "ML-DSA", Confidence::High, false},
-      {"pqcrypto_dilithium", "ML-DSA", Confidence::High, false},
       {"pqcrystals_mldsa", "ML-DSA", Confidence::High, false},
-      {"pqcrystals_dilithium", "ML-DSA", Confidence::High, false},
-      {"pqcrystals_", "ML-KEM", Confidence::Medium, false},
 
+      {"slh_dsa_pure_sha2_128s_", "SLH-DSA-SHA2-128s", Confidence::High, true},
+      {"slh_dsa_pure_sha2_128f_", "SLH-DSA-SHA2-128f", Confidence::High, true},
+      {"slh_dsa_pure_sha2_192s_", "SLH-DSA-SHA2-192s", Confidence::High, true},
+      {"slh_dsa_pure_sha2_192f_", "SLH-DSA-SHA2-192f", Confidence::High, true},
+      {"slh_dsa_pure_sha2_256s_", "SLH-DSA-SHA2-256s", Confidence::High, true},
+      {"slh_dsa_pure_sha2_256f_", "SLH-DSA-SHA2-256f", Confidence::High, true},
+      {"slh_dsa_pure_shake_128s_", "SLH-DSA-SHAKE-128s", Confidence::High, true},
+      {"slh_dsa_pure_shake_128f_", "SLH-DSA-SHAKE-128f", Confidence::High, true},
+      {"slh_dsa_pure_shake_192s_", "SLH-DSA-SHAKE-192s", Confidence::High, true},
+      {"slh_dsa_pure_shake_192f_", "SLH-DSA-SHAKE-192f", Confidence::High, true},
+      {"slh_dsa_pure_shake_256s_", "SLH-DSA-SHAKE-256s", Confidence::High, true},
+      {"slh_dsa_pure_shake_256f_", "SLH-DSA-SHAKE-256f", Confidence::High, true},
       {"slh_dsa", "SLH-DSA", Confidence::High, false},
-      {"sphincs", "SLH-DSA", Confidence::High, false},
-      {"falcon", "FN-DSA", Confidence::High, false},
       {"fn_dsa", "FN-DSA", Confidence::High, false},
-      {"OQS_SIG_falcon", "FN-DSA", Confidence::High, false},
       {"pqcrypto_", "ML-KEM", Confidence::Medium, false},
 
       // =====================================================================
@@ -166,8 +160,6 @@ const std::vector<SymbolRule>& get_symbol_rules() {
       {"wc_Aes", "AES", Confidence::High, true},
       {"nettle_aes", "AES", Confidence::High, true},
       {"crypto/aes.", "AES", Confidence::High, true},
-      {"ring::aead", "AES-256-GCM", Confidence::Medium, true},
-      {"4ring4aead", "AES-256-GCM", Confidence::Medium, true},
       {"kCCAlgorithmAES", "AES", Confidence::High, true},
       {"BCRYPT_AES_ALGORITHM", "AES", Confidence::High, true},
 
@@ -221,6 +213,7 @@ const std::vector<SymbolRule>& get_symbol_rules() {
       // Hashes, XOFs, MACs, KDFs
       // =====================================================================
       {"EVP_md5", "MD5", Confidence::High, true},
+      {.pattern = "MD5", .algo_id = "MD5", .confidence = Confidence::High, .exact_match = true},
       {"MD5_Init", "MD5", Confidence::High, true},
       {"MD5_Update", "MD5", Confidence::High, true},
       {"mbedtls_md5_", "MD5", Confidence::High, true},
@@ -230,6 +223,7 @@ const std::vector<SymbolRule>& get_symbol_rules() {
       {"BCRYPT_MD5_ALGORITHM", "MD5", Confidence::High, true},
 
       {"EVP_sha1", "SHA-1", Confidence::High, true},
+      {.pattern = "SHA1", .algo_id = "SHA-1", .confidence = Confidence::High, .exact_match = true},
       {"SHA1_Init", "SHA-1", Confidence::High, true},
       {"SHA1_Update", "SHA-1", Confidence::High, true},
       {"mbedtls_sha1_", "SHA-1", Confidence::High, true},
@@ -239,29 +233,31 @@ const std::vector<SymbolRule>& get_symbol_rules() {
       {"BCRYPT_SHA1_ALGORITHM", "SHA-1", Confidence::High, true},
 
       {"EVP_sha224", "SHA-224", Confidence::High, true},
+      {.pattern = "SHA224", .algo_id = "SHA-224", .confidence = Confidence::High, .exact_match = true},
       {"SHA224_Init", "SHA-224", Confidence::High, true},
       {"CC_SHA224", "SHA-224", Confidence::High, true},
 
       {"EVP_sha256", "SHA-256", Confidence::High, true},
+      {.pattern = "SHA256", .algo_id = "SHA-256", .confidence = Confidence::High, .exact_match = true},
       {"SHA256_Init", "SHA-256", Confidence::High, true},
       {"SHA256_Update", "SHA-256", Confidence::High, true},
       {"mbedtls_sha256_", "SHA-256", Confidence::High, true},
       {"wc_Sha256", "SHA-256", Confidence::High, true},
       {"nettle_sha256", "SHA-256", Confidence::High, true},
       {"crypto/sha256.", "SHA-256", Confidence::High, true},
-      {"ring::digest", "SHA-256", Confidence::Medium, true},
-      {"4ring6digest", "SHA-256", Confidence::Medium, true},
       {"CC_SHA256", "SHA-256", Confidence::High, true},
       {"BCRYPT_SHA256_ALGORITHM", "SHA-256", Confidence::High, true},
       {"crypto_hash_sha256", "SHA-256", Confidence::High, true},
 
       {"EVP_sha384", "SHA-384", Confidence::High, true},
+      {.pattern = "SHA384", .algo_id = "SHA-384", .confidence = Confidence::High, .exact_match = true},
       {"SHA384_Init", "SHA-384", Confidence::High, true},
       {"nettle_sha384", "SHA-384", Confidence::High, true},
       {"CC_SHA384", "SHA-384", Confidence::High, true},
       {"BCRYPT_SHA384_ALGORITHM", "SHA-384", Confidence::High, true},
 
       {"EVP_sha512", "SHA-512", Confidence::High, true},
+      {.pattern = "SHA512", .algo_id = "SHA-512", .confidence = Confidence::High, .exact_match = true},
       {"SHA512_Init", "SHA-512", Confidence::High, true},
       {"mbedtls_sha512_", "SHA-512", Confidence::High, true},
       {"nettle_sha512", "SHA-512", Confidence::High, true},
@@ -285,15 +281,10 @@ const std::vector<SymbolRule>& get_symbol_rules() {
       {"x/crypto/blake2s", "BLAKE2s", Confidence::High, true},
       {"EVP_sm3", "SM3", Confidence::High, true},
 
-      {"HMAC_Init", "HMAC-SHA256", Confidence::Medium, true},
-      {"EVP_MAC_", "HMAC-SHA256", Confidence::Medium, true},
       {"nettle_hmac_", "HMAC-SHA256", Confidence::Medium, true},
       {"crypto/hmac.", "HMAC-SHA256", Confidence::Medium, true},
-      {"ring::hmac", "HMAC-SHA256", Confidence::Medium, true},
-      {"4ring4hmac", "HMAC-SHA256", Confidence::Medium, true},
       {"CCHmac", "HMAC-SHA256", Confidence::Medium, true},
       {"EVP_PKEY_HKDF", "HKDF", Confidence::High, true},
-      {"EVP_KDF_", "HKDF", Confidence::Medium, true},
       {"nettle_hkdf_", "HKDF", Confidence::High, true},
       {"x/crypto/hkdf", "HKDF", Confidence::High, true},
       {"ring::hkdf", "HKDF", Confidence::High, true},
@@ -341,29 +332,13 @@ const std::vector<SymbolRule>& get_symbol_rules() {
 
       {"ECDSA_sign", "ECDSA", Confidence::High, true},
       {"ECDSA_verify", "ECDSA", Confidence::High, true},
-      {"EC_KEY_generate_key", "ECDSA", Confidence::High, true},
-      {"EC_KEY_new", "ECDSA", Confidence::High, true},
-      {"PEM_write_bio_EC_PUBKEY", "ECDSA", Confidence::High, true},
-      {"PEM_read_bio_EC_PUBKEY", "ECDSA", Confidence::High, true},
-      {"PEM_write_bio_ECPrivateKey", "ECDSA", Confidence::High, true},
-      {"PEM_read_bio_ECPrivateKey", "ECDSA", Confidence::High, true},
       {"mbedtls_ecdsa_", "ECDSA", Confidence::High, true},
-      {"wc_ecc_", "ECDSA", Confidence::High, true},
       {"nettle_ecdsa_", "ECDSA", Confidence::High, true},
       {"crypto/ecdsa.", "ECDSA", Confidence::High, true},
-      {"ring::signature", "ECDSA", Confidence::Medium, true},
-      {"4ring9signature", "ECDSA", Confidence::Medium, true},
       {"BCRYPT_ECDSA_", "ECDSA", Confidence::High, true},
-      {"secp256r1", "ECDSA-P256", Confidence::High, false},
-      {"prime256v1", "ECDSA-P256", Confidence::High, false},
-      {"secp384r1", "ECDSA-P384", Confidence::High, false},
-      {"secp521r1", "ECDSA-P521", Confidence::High, false},
-      {"secp256k1", "ECDSA-secp256k1", Confidence::High, false},
       {"ECDH_compute_key", "ECDH", Confidence::High, true},
       {"mbedtls_ecdh_", "ECDH", Confidence::High, true},
       {"crypto/ecdh.", "ECDH", Confidence::High, true},
-      {"ring::agreement", "ECDH", Confidence::Medium, true},
-      {"4ring9agreement", "ECDH", Confidence::Medium, true},
       {"BCRYPT_ECDH_", "ECDH", Confidence::High, true},
       {"ed25519", "Ed25519", Confidence::High, false},
       {"crypto_sign_ed25519", "Ed25519", Confidence::High, true},
@@ -373,42 +348,7 @@ const std::vector<SymbolRule>& get_symbol_rules() {
       {"x448", "X448", Confidence::High, false, true},
       {"EVP_PKEY_SM2", "SM2", Confidence::High, true},
 
-      // Generic OpenSSL 3.x / libgcrypt / CNG / CommonCrypto / Rust / TLS symbols
-      {"EVP_DigestSign", "RSA", Confidence::Medium, true},
-      {"EVP_DigestVerify", "RSA", Confidence::Medium, true},
-      {"EVP_KEM_", "ML-KEM", Confidence::Medium, true},
-
-      {"gcry_cipher_open", "AES", Confidence::Medium, true},
-      {"gcry_cipher_encrypt", "AES", Confidence::Medium, true},
-      {"gcry_cipher_decrypt", "AES", Confidence::Medium, true},
-      {"gcry_cipher_setkey", "AES", Confidence::Medium, true},
-      {"gcry_md_open", "SHA-256", Confidence::Medium, true},
-      {"gcry_md_hash_buffer", "SHA-256", Confidence::Medium, true},
-      {"gcry_md_write", "SHA-256", Confidence::Medium, true},
-      {"gcry_pk_sign", "RSA", Confidence::Medium, true},
-      {"gcry_pk_verify", "RSA", Confidence::Medium, true},
-      {"gcry_pk_encrypt", "RSA", Confidence::Medium, true},
-      {"gcry_pk_decrypt", "RSA", Confidence::Medium, true},
-      {"gcry_pk_genkey", "RSA", Confidence::Medium, true},
-      {"gcry_mac_open", "HMAC-SHA256", Confidence::Medium, true},
-      {"gcry_kdf_derive", "PBKDF2", Confidence::Medium, true},
-
-      {"BCryptEncrypt", "AES", Confidence::Medium, true},
-      {"BCryptDecrypt", "AES", Confidence::Medium, true},
-      {"BCryptHashData", "SHA-256", Confidence::Medium, true},
-      {"BCryptSignHash", "RSA", Confidence::Medium, true},
-      {"BCryptVerifySignature", "RSA", Confidence::Medium, true},
-      {"NCryptSignHash", "RSA", Confidence::Medium, true},
-      {"NCryptVerifySignature", "RSA", Confidence::Medium, true},
-      {"NCryptEncrypt", "RSA", Confidence::Medium, true},
-      {"NCryptDecrypt", "RSA", Confidence::Medium, true},
       {"CCKeyDerivationPBKDF", "PBKDF2", Confidence::High, true},
-      {"CCCrypt", "AES", Confidence::Medium, true},
-      {"SecKeyCreateSignature", "RSA", Confidence::Medium, true},
-      {"SecKeyVerifySignature", "RSA", Confidence::Medium, true},
-      {"SecKeyCreateEncryptedData", "RSA", Confidence::Medium, true},
-      {"SecKeyCreateDecryptedData", "RSA", Confidence::Medium, true},
-      {"aws_lc_rs", "AES", Confidence::Medium, true},
 
       // TLS Protocol Symbols
       {"SSLv3_method", "SSL-3.0", Confidence::Medium, true, false, CryptoAssetType::Protocol, "SSL 3.0"},
@@ -465,7 +405,9 @@ std::vector<CryptoFinding> SymbolScanner::scan(const ParsedBinary& binary) const
 
     for (const auto& rule : rules) {
       if (matches_rule(norm, rule)) {
-        const std::string key = std::string(rule.algo_id) + "|" + norm;
+        const auto method = sym.is_data ? DetectionMethod::DataSymbol :
+            (sym.is_import ? DetectionMethod::ImportedSymbol : DetectionMethod::Symbol);
+        const std::string key = std::string(rule.algo_id) + "|" + norm + "|" + to_string(method);
         if (!seen.insert(key).second) continue;
 
         CryptoFinding f;
@@ -486,10 +428,10 @@ std::vector<CryptoFinding> SymbolScanner::scan(const ParsedBinary& binary) const
         f.occurrence.section = section_for_symbol(binary, sym);
         f.occurrence.offset = sym.address;
         f.occurrence.symbol = norm;
-        f.occurrence.method = DetectionMethod::Symbol;
+        f.occurrence.method = method;
         f.occurrence.confidence = rule.confidence;
         f.occurrence.context =
-            sym.library.empty()
+            !sym.is_import || sym.library.empty()
                 ? ("matched symbol '" + norm + "'")
                 : ("imported from '" + sym.library + "' as '" + norm + "'");
         findings.push_back(std::move(f));

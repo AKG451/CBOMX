@@ -58,6 +58,8 @@ std::string to_string(Confidence conf) {
 std::string to_string(DetectionMethod method) {
   switch (method) {
     case DetectionMethod::Symbol: return "symbol-table";
+    case DetectionMethod::ImportedSymbol: return "imported-symbol";
+    case DetectionMethod::DataSymbol: return "data-symbol";
     case DetectionMethod::ImportLibrary: return "import-library";
     case DetectionMethod::Asn1OidDer: return "asn1-oid-der";
     case DetectionMethod::Asn1OidAscii: return "asn1-oid-ascii";
@@ -67,6 +69,27 @@ std::string to_string(DetectionMethod method) {
     case DetectionMethod::ProtocolMarker: return "protocol-marker";
     default: return "unknown";
   }
+}
+
+std::string evidence_kind(DetectionMethod method) {
+  switch (method) {
+    case DetectionMethod::Symbol: return "defined-symbol";
+    case DetectionMethod::DataSymbol: return "data-symbol";
+    case DetectionMethod::ImportedSymbol:
+    case DetectionMethod::ImportLibrary: return "external-dependency";
+    case DetectionMethod::Asn1OidAscii: return "ascii-identifier";
+    case DetectionMethod::Asn1OidDer: return "encoded-identifier";
+    case DetectionMethod::CryptoConstant: return "implementation-signature";
+    case DetectionMethod::EmbeddedCertificate: return "certificate-parameters";
+    case DetectionMethod::EmbeddedKeyMaterial: return "embedded-key-material";
+    case DetectionMethod::ProtocolMarker: return "protocol-marker";
+  }
+  return "unknown";
+}
+
+bool is_identifier_reference(DetectionMethod method) {
+  return method == DetectionMethod::Asn1OidAscii || method == DetectionMethod::Asn1OidDer ||
+         method == DetectionMethod::DataSymbol;
 }
 
 std::string to_string(CryptoAssetType type) {

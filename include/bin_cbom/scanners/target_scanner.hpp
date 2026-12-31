@@ -1,5 +1,6 @@
 #pragma once
 
+#include "bin_cbom/containers/docker_scanner.hpp"
 #include "bin_cbom/core/types.hpp"
 #include "bin_cbom/scanners/binary_scanner.hpp"
 
@@ -14,13 +15,21 @@ struct ScanOptions {
   bool scan_raw_firmware = false;
   Confidence min_confidence = Confidence::Low;
   size_t max_file_size_bytes = 2ULL * 1024ULL * 1024ULL * 1024ULL;
+  ContainerScanOptions container;
 };
+
+enum class ScanCoverage { Complete, Partial, Unsupported };
+
+std::string_view to_string(ScanCoverage coverage);
 
 struct TargetScanReport {
   std::string target_name;
   std::string target_type = "application";
   std::vector<ArtifactScanResult> artifacts;
   std::vector<std::string> warnings;
+  bool supported = true;
+
+  ScanCoverage coverage() const;
 };
 
 class TargetScanner {

@@ -157,6 +157,11 @@ std::optional<ParsedBinary> ElfParser::parse(std::span<const uint8_t> data,
   std::vector<LoadSegment> load_segments;
   std::optional<std::pair<uint64_t, uint64_t>> pt_dynamic;
   const uint16_t min_phent = is64 ? 56 : 32;
+  if (e_phnum != 0 &&
+      (e_phoff == 0 || e_phentsize < min_phent || e_phnum >= 4096 ||
+       !reader.in_bounds(e_phoff, static_cast<uint64_t>(e_phnum) * e_phentsize))) {
+    bin.warnings.push_back("Incomplete ELF program header table: " + bin.path);
+  }
   if (e_phoff > 0 && e_phoff <= data.size() && e_phnum > 0 && e_phentsize >= min_phent &&
       e_phnum < 4096) {
     for (uint16_t i = 0; i < e_phnum; ++i) {
@@ -199,6 +204,11 @@ std::optional<ParsedBinary> ElfParser::parse(std::span<const uint8_t> data,
   std::vector<RawShdr> raw_sections;
 
   const uint16_t min_shent = is64 ? 64 : 40;
+  if ((e_shnum != 0 || e_shoff != 0) &&
+      (e_shoff == 0 || e_shnum == 0 || e_shentsize < min_shent || e_shnum >= 16384 ||
+       !reader.in_bounds(e_shoff, static_cast<uint64_t>(e_shnum) * e_shentsize))) {
+    bin.warnings.push_back("Incomplete or unsupported ELF section header table: " + bin.path);
+  }
   if (e_shoff > 0 && e_shoff <= data.size() && e_shnum > 0 && e_shentsize >= min_shent &&
       e_shnum < 16384) {
     raw_sections.reserve(e_shnum);
@@ -320,12 +330,14 @@ std::optional<ParsedBinary> ElfParser::parse(std::span<const uint8_t> data,
       }
 
       const uint8_t bind = static_cast<uint8_t>(st_info >> 4);
+      const uint8_t type = st_info & 0x0fU;
       SymbolInfo sym;
       sym.name = std::move(sym_name);
       sym.address = st_value;
       sym.size = st_size;
       sym.is_import = (st_shndx == 0);
       sym.is_export = (st_shndx != 0) && (bind == STB_GLOBAL || bind == STB_WEAK);
+      sym.is_data = (type == 1 || type == 3 || type == 4 || type == 5 || type == 6);
       bin.symbols.push_back(std::move(sym));
     }
   }

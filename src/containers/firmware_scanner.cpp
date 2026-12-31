@@ -803,7 +803,11 @@ constexpr std::array<bool, 256> kMagicLead = make_magic_lead_table();
 void scan_blob_recursive(std::span<const uint8_t> blob, std::string_view source_name,
                          const BinaryScanner& scanner, int depth, int max_depth,
                          FirmwareScanOutput& out) {
-  if (blob.empty() || depth > max_depth) return;
+  if (blob.empty()) return;
+  if (depth > max_depth) {
+    out.warnings.push_back("Firmware nesting limit reached: " + std::string(source_name));
+    return;
+  }
 
   // 1. Check if the buffer itself is a TAR or CPIO archive
   if (ArchiveReader::is_tar(blob)) {
@@ -826,6 +830,7 @@ void scan_blob_recursive(std::span<const uint8_t> blob, std::string_view source_
       }
       return;
     }
+    out.warnings.push_back("Malformed firmware tar: " + std::string(source_name));
   }
   if (ArchiveReader::is_cpio(blob)) {
     if (auto entries = ArchiveReader::read_cpio(blob)) {
@@ -838,15 +843,17 @@ void scan_blob_recursive(std::span<const uint8_t> blob, std::string_view source_
       }
       return;
     }
+    out.warnings.push_back("Malformed or oversized firmware CPIO: " + std::string(source_name));
   }
 
   // 2. If it's a directly recognized ELF/PE/Mach-O/Archive, scan as executable
   if (BinaryParser::sniff_format(blob) != BinaryFormat::Unknown) {
     auto res = scanner.scan_buffer(blob, source_name, false);
+    if (res.empty()) {
+      out.warnings.push_back("Unable to parse recognized firmware binary: " + std::string(source_name));
+    }
     for (auto& r : res) {
-      if (!r.findings.empty() || !r.library_dependencies.empty()) {
-        out.artifacts.push_back(std::move(r));
-      }
+      out.artifacts.push_back(std::move(r));
     }
     return;
   }
@@ -923,7 +930,11 @@ void scan_blob_recursive(std::span<const uint8_t> blob, std::string_view source_
 #endif
           out.warnings.push_back("Unsupported SquashFS compression; falling back to raw scan for " +
                                  region);
+        } else {
+          out.warnings.push_back("Malformed SquashFS region: " + region);
         }
+      } else if (pos == 0) {
+        out.warnings.push_back("Unsupported or truncated SquashFS image: " + std::string(source_name));
       }
     }
 
@@ -974,7 +985,8 @@ void scan_blob_recursive(std::span<const uint8_t> blob, std::string_view source_
     // Embedded CPIO newc archive at offset > 0
     if (pos > 0 && b0 == '0' && raw[pos + 1] == '7' && pos + 110 <= n &&
         (std::memcmp(raw + pos, "070701", 6) == 0 || std::memcmp(raw + pos, "070702", 6) == 0)) {
-      if (auto entries = ArchiveReader::read_cpio(blob.subspan(pos))) {
+      if (auto entries = ArchiveReader::read_cpio(blob.subspan(pos),
+                                                  ArchiveReader::kDefaultMaxOutputBytes, true)) {
         if (!entries->empty()) {
           char hex_off[32];
           std::snprintf(hex_off, sizeof(hex_off), "0x%zx", pos);

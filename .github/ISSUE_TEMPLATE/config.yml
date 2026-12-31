@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability Report (Private)
+    url: https://github.com/AKG451/CBOMX/security/advisories/new
+    about: Report security vulnerabilities privately via GitHub Security Advisories
+  - name: Documentation & Usage Guide
+    url: https://github.com/AKG451/CBOMX/blob/main/README.md
+    about: Read build instructions, CLI usage, and architecture/compliance documentation

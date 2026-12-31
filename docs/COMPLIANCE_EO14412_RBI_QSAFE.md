@@ -1,6 +1,6 @@
 # Compliance Mapping: EO 14412, CNSA 2.0 & India RBI Q-SAFE / DST
 
-`bin-cbom` maps every detected cryptographic primitive to CycloneDX 1.7 (default) / 1.6 / 2.0 preview `classicalSecurityLevel` and `nistQuantumSecurityLevel` fields and evaluates findings against two primary regulatory baselines (for both `bin-cbom`-generated and external CycloneDX CBOMs).
+`cbomx` maps every detected cryptographic primitive to CycloneDX 1.7 (default) / 1.6 / 2.0 preview `classicalSecurityLevel` and `nistQuantumSecurityLevel` fields and evaluates findings against two primary regulatory baselines (for both `cbomx`-generated and external CycloneDX CBOMs).
 
 ## 1. Classification Tiers
 

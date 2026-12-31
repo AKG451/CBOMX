@@ -2,9 +2,41 @@
 #include "bin_cbom/core/crypto_catalog.hpp"
 #include "scanner_utils.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cstring>
 
 namespace bin_cbom {
+
+namespace {
+
+bool matches_split_sha1_iv(std::span<const uint8_t> code) {
+  // OpenSSL x86-64 builds can load the SHA-1 IV in two movabs instructions
+  // and store the final word as a separate 32-bit immediate.
+  constexpr std::array<uint8_t, 8> first{0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef};
+  constexpr std::array<uint8_t, 8> second{0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10};
+  constexpr std::array<uint8_t, 4> last{0xf0, 0xe1, 0xd2, 0xc3};
+  const auto matches_movabs = [](std::span<const uint8_t> bytes, const auto& immediate) {
+    return bytes.size() >= 10 && (bytes[0] == 0x48 || bytes[0] == 0x49) &&
+           (bytes[1] & 0xf8) == 0xb8 &&
+           std::equal(immediate.begin(), immediate.end(), bytes.begin() + 2);
+  };
+  if (!matches_movabs(code, first)) return false;
+  for (size_t pos = 10; pos + 10 <= code.size(); ++pos) {
+    if (!matches_movabs(code.subspan(pos), second)) continue;
+    for (size_t store = pos + 10; store + 7 <= code.size(); ++store) {
+      // MOV r/m32, imm32 with a one-byte displacement and no SIB.
+      if (code[store] == 0xc7 && (code[store + 1] & 0xf8) == 0x40 &&
+          (code[store + 1] & 7) != 4 && code[store + 2] == 0x10 &&
+          std::equal(last.begin(), last.end(), code.data() + store + 3)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+}  // namespace
 
 void ConstantScanner::add_pattern(std::string algo_id, std::string label,
                                   std::vector<uint8_t> bytes, Confidence conf) {
@@ -296,9 +328,45 @@ std::vector<CryptoFinding> ConstantScanner::scan(std::span<const uint8_t> data,
   const uint8_t* ptr = data.data();
   const size_t n = data.size();
 
+  const auto append_match = [&](std::string_view id, std::string_view label,
+                                size_t offset, Confidence confidence) {
+    const auto algo = catalog.find_by_id(id);
+    CryptoFinding f;
+    f.asset_id = id;
+    f.asset_type = CryptoAssetType::Algorithm;
+    f.name = algo ? algo->name : std::string(id);
+    f.oid = algo ? algo->primary_oid : "";
+    f.confidence = confidence;
+    f.occurrence.location = loc;
+    f.occurrence.section = detail::find_section_for_offset(binary, offset);
+    f.occurrence.offset = offset;
+    f.occurrence.method = DetectionMethod::CryptoConstant;
+    f.occurrence.confidence = confidence;
+    f.occurrence.context = "matched cryptographic signature '" + std::string(label) + "'";
+    findings.push_back(std::move(f));
+  };
+
+  bool matched_split_sha1 = false;
   for (size_t i = 0; i + 2 <= n; ++i) {
     const uint16_t key = static_cast<uint16_t>(static_cast<unsigned>(ptr[i]) |
                                              (static_cast<unsigned>(ptr[i + 1]) << 8U));
+    if (key == 0x2301 && !matched_split_sha1 && i >= 2 && binary != nullptr &&
+        binary->arch == Architecture::X86_64 &&
+        matches_split_sha1_iv(data.subspan(i - 2, std::min<size_t>(64, n - (i - 2))))) {
+      const auto section = std::find_if(binary->sections.begin(), binary->sections.end(),
+          [i](const SectionInfo& sec) {
+            return sec.executable && sec.has_file_data && sec.file_offset <= i - 2 &&
+                   i - 2 - sec.file_offset < sec.size;
+          });
+      if (section != binary->sections.end()) {
+        const size_t start = i - 2;
+        const auto remaining = section->size - (start - section->file_offset);
+        if (matches_split_sha1_iv(data.subspan(start, std::min<uint64_t>({64, n - start, remaining})))) {
+          append_match("SHA-1", "sha1-split-iv-x86_64", start, Confidence::High);
+          matched_split_sha1 = true;
+        }
+      }
+    }
     const auto& bucket = buckets_[key];
     if (bucket.empty()) continue;
 
@@ -311,20 +379,7 @@ std::vector<CryptoFinding> ConstantScanner::scan(std::span<const uint8_t> data,
       if (std::memcmp(ptr + start, pat.bytes.data(), pat.bytes.size()) == 0) {
         matched[pidx] = 1;
 
-        const auto algo = catalog.find_by_id(pat.algo_id);
-        CryptoFinding f;
-        f.asset_id = pat.algo_id;
-        f.asset_type = CryptoAssetType::Algorithm;
-        f.name = algo.has_value() ? algo->name : pat.algo_id;
-        f.oid = algo.has_value() ? algo->primary_oid : "";
-        f.confidence = pat.confidence;
-        f.occurrence.location = loc;
-        f.occurrence.section = detail::find_section_for_offset(binary, start);
-        f.occurrence.offset = start;
-        f.occurrence.method = DetectionMethod::CryptoConstant;
-        f.occurrence.confidence = pat.confidence;
-        f.occurrence.context = "matched constant table '" + pat.label + "'";
-        findings.push_back(std::move(f));
+        append_match(pat.algo_id, pat.label, start, pat.confidence);
       }
     }
   }

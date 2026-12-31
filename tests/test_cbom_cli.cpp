@@ -3,6 +3,7 @@
 #include "bin_cbom/cbom/cbom_builder.hpp"
 #include "bin_cbom/cbom/cyclonedx_writer.hpp"
 #include "bin_cbom/cbom/policy_engine.hpp"
+#include "bin_cbom/core/crypto_catalog.hpp"
 #include "bin_cbom/scanners/oid_scanner.hpp"
 
 #include <cstdlib>
@@ -10,10 +11,36 @@
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
+#ifndef _WIN32
 #include <sys/wait.h>
+#endif
 #include <unordered_set>
 
 using namespace bin_cbom;
+
+namespace {
+
+int extract_exit_code(int rc) {
+#ifdef _WIN32
+  return rc;
+#else
+  return WIFEXITED(rc) ? WEXITSTATUS(rc) : -1;
+#endif
+}
+
+std::string quote_arg(const std::string& s) {
+  return "\"" + s + "\"";
+}
+
+const char* null_redirect() {
+#ifdef _WIN32
+  return " >NUL 2>&1";
+#else
+  return " >/dev/null 2>&1";
+#endif
+}
+
+}  // namespace
 
 TEST_CASE("CbomBuilder and CycloneDxWriter emit valid 1.6 and 1.7 CBOM JSON", "[cbom][cyclonedx]") {
   TargetScanReport rep;
@@ -111,12 +138,15 @@ TEST_CASE("CbomBuilder and CycloneDxWriter emit valid 1.6 and 1.7 CBOM JSON", "[
   REQUIRE(aes_gcm["cryptoProperties"]["algorithmProperties"]["nistQuantumSecurityLevel"] == 5);
 
   const auto policy = PolicyEngine::evaluate(doc, PolicyProfile::All);
-  REQUIRE(policy.pqc_algorithms_present);
+  REQUIRE_FALSE(policy.pqc_algorithms_present);
+  const auto kem = find_comp(j17, "ML-KEM-768").at("cryptoProperties").at("algorithmProperties");
+  REQUIRE_FALSE(kem.contains("nistQuantumSecurityLevel"));
+  REQUIRE_FALSE(kem.contains("cryptoFunctions"));
   REQUIRE(policy.quantum_vulnerable_assets == 1);  // RSA
   REQUIRE(policy.violations.size() == 2);          // EO14412 + RBI-QSAFE for RSA
 }
 
-TEST_CASE("bin-cbom CLI scans firmware/binary and enforces policy exit codes", "[cli][e2e]") {
+TEST_CASE("CBOMx CLI scans firmware/binary and enforces policy exit codes", "[cli][e2e]") {
   const auto tmp = std::filesystem::temp_directory_path() / "bin_cbom_cli_e2e";
   std::filesystem::remove_all(tmp);
   std::filesystem::create_directories(tmp);
@@ -138,9 +168,9 @@ TEST_CASE("bin-cbom CLI scans firmware/binary and enforces policy exit codes", "
   }
 
   const std::string exe = BIN_CBOM_EXE_PATH;
-  const std::string scan_cmd = exe + " scan " + blob_path.string() + " --spec 1.7 -o " +
-                               cbom_path.string() + " --quiet";
-  REQUIRE(std::system(scan_cmd.c_str()) == 0);
+  const std::string scan_cmd = quote_arg(exe) + " scan " + quote_arg(blob_path.string()) +
+                               " --spec 1.7 -o " + quote_arg(cbom_path.string()) + " --quiet";
+  REQUIRE(extract_exit_code(std::system(scan_cmd.c_str())) == 0);
   REQUIRE(std::filesystem::exists(cbom_path));
 
   std::ifstream cf(cbom_path);
@@ -149,17 +179,26 @@ TEST_CASE("bin-cbom CLI scans firmware/binary and enforces policy exit codes", "
   REQUIRE(j["components"].size() == 4);  // 1 firmware artifact + 3 crypto assets
 
   // Check exit code 2 for --fail-on-broken
-  const std::string check_broken = exe + " check " + cbom_path.string() + " --fail-on-broken >/dev/null";
+  const std::string check_broken =
+      quote_arg(exe) + " check " + quote_arg(cbom_path.string()) + " --fail-on-broken" +
+      null_redirect();
   const int rc_broken = std::system(check_broken.c_str());
-  REQUIRE(WIFEXITED(rc_broken));
-  REQUIRE(WEXITSTATUS(rc_broken) == 2);
+  REQUIRE(extract_exit_code(rc_broken) == 0);
+  REQUIRE(extract_exit_code(std::system((quote_arg(exe) + " check " + quote_arg(cbom_path.string()) +
+      " --include-identifier-references --fail-on-broken" + null_redirect()).c_str())) == 2);
+  REQUIRE(extract_exit_code(std::system((quote_arg(exe) + " check " + quote_arg(cbom_path.string()) +
+      " --policy-evidence encoded-identifier --fail-on-broken" + null_redirect()).c_str())) == 2);
+  REQUIRE(extract_exit_code(std::system((quote_arg(exe) + " check " + quote_arg(cbom_path.string()) +
+      " --policy-evidence defined-symbol --fail-on-broken" + null_redirect()).c_str())) == 0);
 
-  // Check exit code 3 for --fail-on-quantum-vulnerable
+  // An identifier-only RSA hit gates only when explicitly enabled.
   const std::string check_qv =
-      exe + " check " + cbom_path.string() + " --fail-on-quantum-vulnerable >/dev/null";
+      quote_arg(exe) + " check " + quote_arg(cbom_path.string()) +
+      " --fail-on-quantum-vulnerable" + null_redirect();
   const int rc_qv = std::system(check_qv.c_str());
-  REQUIRE(WIFEXITED(rc_qv));
-  REQUIRE(WEXITSTATUS(rc_qv) == 3);
+  REQUIRE(extract_exit_code(rc_qv) == 0);
+  REQUIRE(extract_exit_code(std::system((quote_arg(exe) + " check " + quote_arg(cbom_path.string()) +
+      " --include-identifier-references --fail-on-quantum-vulnerable" + null_redirect()).c_str())) == 3);
 
   std::filesystem::remove_all(tmp);
 }
@@ -177,7 +216,7 @@ TEST_CASE("CbomBuilder avoids Broken/QV double-counting, ensures unique bom-refs
     f.name = std::move(name);
     f.oid = std::move(oid);
     f.confidence = Confidence::High;
-    f.occurrence = {"/usr/bin/dup", ".rodata", 0x100, "", "test", DetectionMethod::Asn1OidDer,
+    f.occurrence = {"/usr/bin/dup", ".text", 0x100, "", "test", DetectionMethod::Symbol,
                     Confidence::High};
     return f;
   };
@@ -241,11 +280,11 @@ TEST_CASE("CbomBuilder avoids Broken/QV double-counting, ensures unique bom-refs
   REQUIRE(doc.artifacts[0].bom_ref != doc.artifacts[1].bom_ref);
 
   // Zero double-counting: MD5 is Broken (deprecated), NOT counted as quantum_vulnerable
-  // Safe: ML-KEM-768, HKDF, AES-256-XTS, AES-256-WRAP, SHA-256 (synthesized from cert sig) => 5
+  // Safe: ML-KEM-768, HKDF, AES-256-XTS, AES-256-WRAP
   // Transition: AES-128-GCM => 1
-  // Vulnerable: RSA, ECDSA-P256, Ed25519 => 3
+  // Vulnerable: RSA, ECDSA-P256, Ed25519, sha256WithRSAEncryption => 4
   // Deprecated: MD5 => 1
-  REQUIRE(doc.summary.quantum_vulnerable_count == 3);
+  REQUIRE(doc.summary.quantum_vulnerable_count == 4);
   REQUIRE(doc.summary.deprecated_count == 1);
   REQUIRE(doc.summary.quantum_safe_count + doc.summary.quantum_transition_count +
               doc.summary.quantum_vulnerable_count + doc.summary.deprecated_count ==
@@ -306,23 +345,69 @@ TEST_CASE("CbomBuilder avoids Broken/QV double-counting, ensures unique bom-refs
     } else {
       REQUIRE(p256["cryptoProperties"]["algorithmProperties"]["ellipticCurve"] == "nist/P-256");
       REQUIRE(p256["cryptoProperties"]["algorithmProperties"]["algorithmFamily"] == "ECDSA");
-      REQUIRE(ed["cryptoProperties"]["algorithmProperties"]["ellipticCurve"] == "other/ed25519");
+      REQUIRE(ed["cryptoProperties"]["algorithmProperties"]["ellipticCurve"] == "other/Ed25519");
       REQUIRE(ed["cryptoProperties"]["algorithmProperties"]["algorithmFamily"] == "EdDSA");
     }
+
+    // Top-level serialNumber & metadata.timestamp format
+    REQUIRE(j["serialNumber"].get<std::string>().rfind("urn:uuid:", 0) == 0);
+    REQUIRE(j["metadata"]["timestamp"].get<std::string>().size() == 20);
+    REQUIRE(j["metadata"]["timestamp"].get<std::string>().back() == 'Z');
 
     // Certificate serialNumber & zero dangling refs
     const auto cert_comp = find_by_name("CN=test.example");
     const auto& cp = cert_comp["cryptoProperties"]["certificateProperties"];
-    REQUIRE(cp["serialNumber"] == "01ab");
+    if (spec == CycloneDxSpec::V1_6) {
+      REQUIRE_FALSE(cp.contains("serialNumber"));
+      const auto& properties = cert_comp["properties"];
+      REQUIRE(std::any_of(properties.begin(), properties.end(), [](const auto& property) {
+        return property.value("name", "") == "bin-cbom:certificate-serial-number" &&
+               property.value("value", "") == "01ab";
+      }));
+    } else {
+      REQUIRE(cp["serialNumber"] == "01ab");
+    }
+    REQUIRE(cp["certificateFormat"] == "X.509");
+    REQUIRE(cp["notValidBefore"] == "2025-01-01T00:00:00Z");
+    REQUIRE(cp["notValidAfter"] == "2026-01-01T00:00:00Z");
+
+    const auto pubkey_comp = find_by_name("RSA Public Key (2048-bit)");
+    REQUIRE_FALSE(pubkey_comp.is_null());
+    const auto& rcmp = pubkey_comp["cryptoProperties"]["relatedCryptoMaterialProperties"];
     if (spec == CycloneDxSpec::V1_6) {
       REQUIRE(refs.count(cp["signatureAlgorithmRef"].get<std::string>()) == 1);
       REQUIRE(refs.count(cp["subjectPublicKeyRef"].get<std::string>()) == 1);
+      REQUIRE(refs.count(rcmp["algorithmRef"].get<std::string>()) == 1);
+      REQUIRE_FALSE(rcmp.contains("relatedCryptographicAssets"));
     } else {
       REQUIRE(cp["relatedCryptographicAssets"].is_array());
       REQUIRE(cp["relatedCryptographicAssets"].size() >= 2);
       for (const auto& rel : cp["relatedCryptographicAssets"]) {
         REQUIRE(refs.count(rel.at("ref").get<std::string>()) == 1);
       }
+      REQUIRE_FALSE(rcmp.contains("algorithmRef"));
+      REQUIRE(rcmp["relatedCryptographicAssets"].is_array());
+      REQUIRE(rcmp["relatedCryptographicAssets"].size() == 1);
+      REQUIRE(rcmp["relatedCryptographicAssets"][0]["type"] == "algorithm");
+      REQUIRE(refs.count(rcmp["relatedCryptographicAssets"][0]["ref"].get<std::string>()) == 1);
+    }
+  }
+
+  // Malformed certificate dates and non-64-char SHA-256 stubs are omitted for schema conformance
+  CbomDocument invalid_date_doc = doc;
+  for (auto& cc : invalid_date_doc.crypto_assets) {
+    if (cc.asset_type == CryptoAssetType::Certificate && cc.certificate.has_value()) {
+      cc.certificate->not_before = "XXYYZZ120000Z";
+      cc.certificate->not_after = "2026-02-30T00:00:00Z";
+    }
+  }
+  const auto invalid_date_json = CycloneDxWriter::to_json(invalid_date_doc, CycloneDxSpec::V1_7);
+  for (const auto& c : invalid_date_json["components"]) {
+    if (c.value("name", "") == "CN=test.example") {
+      const auto& cp = c["cryptoProperties"]["certificateProperties"];
+      REQUIRE_FALSE(cp.contains("notValidBefore"));
+      REQUIRE_FALSE(cp.contains("notValidAfter"));
+      REQUIRE_FALSE(c.contains("hashes"));
     }
   }
 }
@@ -445,11 +530,11 @@ TEST_CASE("PolicyEngine gates private keys, weak/RSA-2048 certs, weak protocols,
   REQUIRE(sarif["version"] == "2.1.0");
   REQUIRE(sarif["runs"].is_array());
   REQUIRE(sarif["runs"].size() == 1);
-  REQUIRE(sarif["runs"][0]["tool"]["driver"]["name"] == "bin-cbom");
+  REQUIRE(sarif["runs"][0]["tool"]["driver"]["name"] == "cbomx");
   REQUIRE(sarif["runs"][0]["results"].size() == rsa2048_rep.violations.size());
 }
 
-TEST_CASE("bin-cbom CLI defaults to 1.7, supports 2.0, SARIF, cert/key gating, and validates --policy",
+TEST_CASE("CBOMx CLI defaults to 1.7, supports 2.0, SARIF, cert/key gating, and validates --policy",
           "[cli][e2e][sarif]") {
   const auto tmp = std::filesystem::temp_directory_path() / "bin_cbom_cli_v2_sarif";
   std::filesystem::remove_all(tmp);
@@ -473,12 +558,11 @@ TEST_CASE("bin-cbom CLI defaults to 1.7, supports 2.0, SARIF, cert/key gating, a
   const std::string exe = BIN_CBOM_EXE_PATH;
 
   // Default scan (no --spec) must emit 1.7 + support --sarif + exit 2 on embedded key
-  const std::string cmd_default = exe + " scan " + pem_path.string() + " --raw -o " +
-                                  default_cbom.string() + " --sarif " + sarif_path.string() +
-                                  " --fail-on-broken --quiet";
+  const std::string cmd_default = quote_arg(exe) + " scan " + quote_arg(pem_path.string()) +
+                                  " --raw -o " + quote_arg(default_cbom.string()) + " --sarif " +
+                                  quote_arg(sarif_path.string()) + " --fail-on-broken --quiet";
   const int rc_key = std::system(cmd_default.c_str());
-  REQUIRE(WIFEXITED(rc_key));
-  REQUIRE(WEXITSTATUS(rc_key) == 2);
+  REQUIRE(extract_exit_code(rc_key) == 2);
 
   {
     std::ifstream cf(default_cbom);
@@ -491,32 +575,31 @@ TEST_CASE("bin-cbom CLI defaults to 1.7, supports 2.0, SARIF, cert/key gating, a
   }
 
   // --spec 2.0 and --format sarif
-  const std::string cmd_20 =
-      exe + " scan " + pem_path.string() + " --raw --spec 2.0 -o " + v20_cbom.string() + " --quiet";
-  REQUIRE(std::system(cmd_20.c_str()) == 0);
+  const std::string cmd_20 = quote_arg(exe) + " scan " + quote_arg(pem_path.string()) +
+                             " --raw --spec 2.0 -o " + quote_arg(v20_cbom.string()) + " --quiet";
+  REQUIRE(extract_exit_code(std::system(cmd_20.c_str())) == 0);
   {
     std::ifstream cf(v20_cbom);
     const auto j = nlohmann::json::parse(cf);
     REQUIRE(j["specVersion"] == "2.0");
   }
 
-  const std::string cmd_sarif_fmt = exe + " scan " + pem_path.string() +
-                                    " --raw --format sarif -o " + sarif_fmt_path.string() +
-                                    " --quiet";
-  REQUIRE(std::system(cmd_sarif_fmt.c_str()) == 0);
+  const std::string cmd_sarif_fmt = quote_arg(exe) + " scan " + quote_arg(pem_path.string()) +
+                                    " --raw --format sarif -o " +
+                                    quote_arg(sarif_fmt_path.string()) + " --quiet";
+  REQUIRE(extract_exit_code(std::system(cmd_sarif_fmt.c_str())) == 0);
   {
     std::ifstream sf(sarif_fmt_path);
     const auto s = nlohmann::json::parse(sf);
     REQUIRE(s["version"] == "2.1.0");
-    REQUIRE(s["runs"][0]["tool"]["driver"]["name"] == "bin-cbom");
+    REQUIRE(s["runs"][0]["tool"]["driver"]["name"] == "cbomx");
   }
 
   // Missing value for --policy in `check` must return exit 1
   const std::string cmd_missing_pol =
-      exe + " check " + default_cbom.string() + " --policy >/dev/null 2>&1";
+      quote_arg(exe) + " check " + quote_arg(default_cbom.string()) + " --policy" + null_redirect();
   const int rc_missing = std::system(cmd_missing_pol.c_str());
-  REQUIRE(WIFEXITED(rc_missing));
-  REQUIRE(WEXITSTATUS(rc_missing) == 1);
+  REQUIRE(extract_exit_code(rc_missing) == 1);
 
   // External RSA-2048 cert CBOM triggers exit 3 on --fail-on-quantum-vulnerable
   {
@@ -538,11 +621,10 @@ TEST_CASE("bin-cbom CLI defaults to 1.7, supports 2.0, SARIF, cert/key gating, a
     std::ofstream ofs(rsa_cert_cbom);
     ofs << c.dump(2);
   }
-  const std::string cmd_cert_qv =
-      exe + " check " + rsa_cert_cbom.string() + " --fail-on-quantum-vulnerable >/dev/null";
+  const std::string cmd_cert_qv = quote_arg(exe) + " check " + quote_arg(rsa_cert_cbom.string()) +
+                                  " --fail-on-quantum-vulnerable" + null_redirect();
   const int rc_cert_qv = std::system(cmd_cert_qv.c_str());
-  REQUIRE(WIFEXITED(rc_cert_qv));
-  REQUIRE(WEXITSTATUS(rc_cert_qv) == 3);
+  REQUIRE(extract_exit_code(rc_cert_qv) == 3);
 
   std::filesystem::remove_all(tmp);
 }
@@ -560,7 +642,7 @@ TEST_CASE("CbomBuilder deprecated&&!Broken algorithms match PolicyEngine counts 
     f.name = std::move(name);
     f.oid = std::move(oid);
     f.confidence = Confidence::High;
-    f.occurrence = {"/usr/bin/app", ".rodata", 0x100, "", "regression", DetectionMethod::Asn1OidDer,
+    f.occurrence = {"/usr/bin/app", ".text", 0x100, "", "regression", DetectionMethod::Symbol,
                     Confidence::High};
     return f;
   };
@@ -611,4 +693,83 @@ TEST_CASE("CbomBuilder deprecated&&!Broken algorithms match PolicyEngine counts 
   REQUIRE(policy.transition_assets == doc.summary.quantum_transition_count);
   REQUIRE(policy.quantum_vulnerable_assets == doc.summary.quantum_vulnerable_count);
   REQUIRE(policy.deprecated_broken_assets == doc.summary.deprecated_count);
+}
+
+TEST_CASE("Every catalog entry serializes to both stable CycloneDX versions", "[cbom][all-catalog]") {
+  TargetScanReport report;
+  report.target_name = "catalog-fixture";
+  ArtifactScanResult artifact;
+  artifact.target_id = "/catalog-fixture";
+  artifact.arch = Architecture::X86_64;
+  for (const auto& algorithm : CryptoCatalog::instance().all()) {
+    CryptoFinding finding;
+    finding.asset_id = algorithm.id;
+    finding.name = algorithm.name;
+    finding.oid = algorithm.primary_oid;
+    finding.occurrence.location = artifact.target_id;
+    artifact.findings.push_back(std::move(finding));
+  }
+  report.artifacts.push_back(std::move(artifact));
+  const auto doc = CbomBuilder::build(report);
+  const auto* output_dir = std::getenv("CBOMX_SCHEMA_FIXTURES");
+  for (const auto spec : {CycloneDxSpec::V1_6, CycloneDxSpec::V1_7}) {
+    const auto json = CycloneDxWriter::to_json(doc, spec);
+    REQUIRE(json["components"].size() == doc.crypto_assets.size() + 1);
+    if (output_dir != nullptr) {
+      const auto path = std::filesystem::path(output_dir) /
+                        ("catalog-" + json["specVersion"].get<std::string>() + ".json");
+      std::ofstream output(path);
+      output << json.dump(2);
+      REQUIRE(output.good());
+    }
+  }
+}
+
+TEST_CASE("CLI fails closed for unsupported targets and invalid CBOM inputs", "[cli][coverage]") {
+  const auto dir = std::filesystem::temp_directory_path() / "cbomx_coverage";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  const auto unrecognized = dir / "notes.txt";
+  const auto bad_archive = dir / "broken.tar";
+  const auto invalid = dir / "invalid.json";
+  const auto output = dir / "coverage.json";
+  std::ofstream(unrecognized) << "text";
+  std::ofstream(bad_archive) << "not a tar";
+  std::ofstream(invalid) << "{}";
+  const std::string exe = quote_arg(BIN_CBOM_EXE_PATH);
+  const auto run = [&](const std::string& args) {
+    return extract_exit_code(std::system((exe + " " + args + null_redirect()).c_str()));
+  };
+  REQUIRE(run("check " + quote_arg(invalid.string()) + " --policy none") == 5);
+  REQUIRE(run("scan " + quote_arg(unrecognized.string()) + " --fail-on-unsupported") == 4);
+  const std::string coverage_gate = " --strict --fail-on-broken --fail-on-quantum-vulnerable -o " +
+                                    quote_arg(output.string());
+  const auto empty = dir / "empty";
+  std::filesystem::create_directory(empty);
+  REQUIRE(run("scan " + quote_arg(empty.string()) + coverage_gate) == 4);
+  {
+    std::ifstream file(output);
+    const auto doc = nlohmann::json::parse(file);
+    REQUIRE(doc["metadata"]["properties"][0]["value"] == "unsupported");
+  }
+  const auto links = dir / "symlink-only";
+  std::filesystem::create_directory(links);
+  std::error_code link_error;
+  std::filesystem::create_symlink(BIN_CBOM_EXE_PATH, links / "linked-cbomx", link_error);
+#ifndef _WIN32
+  REQUIRE_FALSE(link_error);
+#endif
+  if (!link_error) {
+    REQUIRE(run("scan " + quote_arg(links.string()) + coverage_gate) == 4);
+  }
+  REQUIRE(run("scan " + quote_arg(bad_archive.string()) + " --fail-on-broken -o " +
+              quote_arg(output.string())) == 4);
+  {
+    std::ifstream file(output);
+    const auto doc = nlohmann::json::parse(file);
+    REQUIRE(doc["metadata"]["properties"][0]["value"] == "partial");
+  }
+  REQUIRE(run("check " + quote_arg(output.string()) + " --strict") == 4);
+  REQUIRE(run("diff " + quote_arg(invalid.string()) + " " + quote_arg(output.string())) == 5);
+  std::filesystem::remove_all(dir);
 }

@@ -197,13 +197,13 @@ CryptoCatalog::CryptoCatalog() {
   register_algo({
       "MD5", "MD5", "MD5", "hash", "128", "", "", "",
       {"digest"}, 0, 0,
-      "1.2.840.113549.2.5", {"1.2.840.113549.1.1.4"}, QuantumSafety::Broken, true,
+      "1.2.840.113549.2.5", {}, QuantumSafety::Broken, true,
       "Collision-broken hash; prohibited for security uses"
   });
   register_algo({
       "SHA-1", "SHA-1", "SHA-1", "hash", "160", "", "", "",
       {"digest"}, 0, 0,
-      "1.3.14.3.2.26", {"1.2.840.113549.1.1.5", "1.2.840.10045.4.1"}, QuantumSafety::Broken, true,
+      "1.3.14.3.2.26", {}, QuantumSafety::Broken, true,
       "Collision-broken hash; disallowed by NIST/RBI"
   });
   register_algo({
@@ -214,19 +214,19 @@ CryptoCatalog::CryptoCatalog() {
   register_algo({
       "SHA-256", "SHA-256", "SHA-2", "hash", "256", "", "", "",
       {"digest"}, 128, 2,
-      "2.16.840.1.101.3.4.2.1", {"1.2.840.113549.1.1.11", "1.2.840.10045.4.3.2"}, QuantumSafety::Transition, false,
+      "2.16.840.1.101.3.4.2.1", {}, QuantumSafety::Transition, false,
       "Acceptable for general use; CNSA 2.0 prefers SHA-384/SHA-512"
   });
   register_algo({
       "SHA-384", "SHA-384", "SHA-2", "hash", "384", "", "", "",
       {"digest"}, 192, 3,
-      "2.16.840.1.101.3.4.2.2", {"1.2.840.113549.1.1.12", "1.2.840.10045.4.3.3"}, QuantumSafety::Safe, false,
+      "2.16.840.1.101.3.4.2.2", {}, QuantumSafety::Safe, false,
       "CNSA 2.0 approved hash function"
   });
   register_algo({
       "SHA-512", "SHA-512", "SHA-2", "hash", "512", "", "", "",
       {"digest"}, 256, 5,
-      "2.16.840.1.101.3.4.2.3", {"1.2.840.113549.1.1.13", "1.2.840.10045.4.3.4"}, QuantumSafety::Safe, false,
+      "2.16.840.1.101.3.4.2.3", {}, QuantumSafety::Safe, false,
       "CNSA 2.0 approved hash function"
   });
   register_algo({
@@ -337,10 +337,36 @@ CryptoCatalog::CryptoCatalog() {
   register_algo({
       "RSA", "RSA", "RSA", "pke", "", "", "pkcs1v15", "",
       {"keygen", "encrypt", "decrypt", "sign", "verify"}, 112, 0,
-      "1.2.840.113549.1.1.1", {"1.2.840.113549.1.1.7", "1.2.840.113549.1.1.10"},
+      "1.2.840.113549.1.1.1", {},
       QuantumSafety::Vulnerable, false,
       "Vulnerable to Shor's algorithm; inventory for PQC migration under EO 14412 & RBI Q-SAFE"
   });
+  struct SignatureScheme {
+    const char* name;
+    const char* family;
+    const char* oid;
+    bool deprecated;
+  };
+  for (const auto& scheme : {
+           SignatureScheme{"md5WithRSAEncryption", "RSASSA-PKCS1", "1.2.840.113549.1.1.4", true},
+           {"sha1WithRSAEncryption", "RSASSA-PKCS1", "1.2.840.113549.1.1.5", true},
+           {"RSASSA-PSS", "RSASSA-PSS", "1.2.840.113549.1.1.10", false},
+           {"sha256WithRSAEncryption", "RSASSA-PKCS1", "1.2.840.113549.1.1.11", false},
+           {"sha384WithRSAEncryption", "RSASSA-PKCS1", "1.2.840.113549.1.1.12", false},
+           {"sha512WithRSAEncryption", "RSASSA-PKCS1", "1.2.840.113549.1.1.13", false},
+           {"ecdsa-with-SHA1", "ECDSA", "1.2.840.10045.4.1", true},
+           {"ecdsa-with-SHA256", "ECDSA", "1.2.840.10045.4.3.2", false},
+           {"ecdsa-with-SHA384", "ECDSA", "1.2.840.10045.4.3.3", false},
+           {"ecdsa-with-SHA512", "ECDSA", "1.2.840.10045.4.3.4", false},
+       }) {
+    register_algo({scheme.name, scheme.name, scheme.family, "signature", "", "", "", "",
+                   {"sign", "verify"}, 0, 0, scheme.oid, {},
+                   scheme.deprecated ? QuantumSafety::Broken : QuantumSafety::Vulnerable,
+                   scheme.deprecated, ""});
+  }
+  register_algo({"RSAES-OAEP", "RSAES-OAEP", "RSAES-OAEP", "pke", "", "", "oaep", "",
+                 {"encrypt", "decrypt"}, 0, 0, "1.2.840.113549.1.1.7", {},
+                 QuantumSafety::Vulnerable, false, ""});
   register_algo({
       "RSA-1024", "RSA-1024", "RSA", "pke", "1024", "", "pkcs1v15", "",
       {"encrypt", "decrypt", "sign", "verify"}, 80, 0,
@@ -384,6 +410,11 @@ CryptoCatalog::CryptoCatalog() {
       {"keygen", "sign", "verify"}, 128, 0,
       "1.2.840.10045.2.1", {}, QuantumSafety::Vulnerable, false,
       "Elliptic curve cryptography is broken by Shor's algorithm"
+  });
+  register_algo({
+      "ECDSA-P192", "ECDSA P-192 (secp192r1)", "ECDSA", "signature", "192", "", "", "secp192r1",
+      {"sign", "verify"}, 96, 0, "1.2.840.10045.3.1.1", {}, QuantumSafety::Broken, true,
+      "Curve strength below 112 bits"
   });
   register_algo({
       "ECDSA-P224", "ECDSA P-224 (secp224r1)", "ECDSA", "signature", "224", "", "", "secp224r1",
@@ -456,7 +487,7 @@ CryptoCatalog::CryptoCatalog() {
   // Post-Quantum Cryptography (NIST FIPS 203, FIPS 204, FIPS 205, CNSA 2.0)
   // =========================================================================
   register_algo({
-      "ML-KEM", "ML-KEM (Kyber)", "ML-KEM", "kem", "", "", "", "",
+      "ML-KEM", "ML-KEM", "ML-KEM", "kem", "", "", "", "",
       {"keygen", "encapsulate", "decapsulate"}, 192, 3,
       "", {}, QuantumSafety::Safe, false,
       "NIST FIPS 203 PQC Key Encapsulation Mechanism"
@@ -481,7 +512,7 @@ CryptoCatalog::CryptoCatalog() {
   });
 
   register_algo({
-      "ML-DSA", "ML-DSA (Dilithium)", "ML-DSA", "signature", "", "", "", "",
+      "ML-DSA", "ML-DSA", "ML-DSA", "signature", "", "", "", "",
       {"keygen", "sign", "verify"}, 192, 3,
       "", {}, QuantumSafety::Safe, false,
       "NIST FIPS 204 PQC Digital Signature"
@@ -506,79 +537,79 @@ CryptoCatalog::CryptoCatalog() {
   });
 
   register_algo({
-      "SLH-DSA", "SLH-DSA (SPHINCS+)", "SLH-DSA", "signature", "", "", "", "",
+      "SLH-DSA", "SLH-DSA", "SLH-DSA", "signature", "", "", "", "",
       {"keygen", "sign", "verify"}, 128, 1,
       "", {}, QuantumSafety::Safe, false,
       "NIST FIPS 205 Stateless Hash-Based PQC Signature"
   });
   register_algo({
-      "SLH-DSA-SHA2-128s", "SLH-DSA-SHA2-128s", "SLH-DSA", "signature", "128s", "", "", "",
+      "SLH-DSA-SHA2-128s", "SLH-DSA-SHA2-128s", "SLH-DSA", "signature", "SHA2-128s", "", "", "",
       {"keygen", "sign", "verify"}, 128, 1,
       "2.16.840.1.101.3.4.3.20", {}, QuantumSafety::Safe, false,
       "NIST FIPS 205 Level 1 Stateless Hash-Based Signature"
   });
   register_algo({
-      "SLH-DSA-SHA2-128f", "SLH-DSA-SHA2-128f", "SLH-DSA", "signature", "128f", "", "", "",
+      "SLH-DSA-SHA2-128f", "SLH-DSA-SHA2-128f", "SLH-DSA", "signature", "SHA2-128f", "", "", "",
       {"keygen", "sign", "verify"}, 128, 1,
       "2.16.840.1.101.3.4.3.21", {}, QuantumSafety::Safe, false,
       "NIST FIPS 205 Level 1 Stateless Hash-Based Signature"
   });
   register_algo({
-      "SLH-DSA-SHA2-192s", "SLH-DSA-SHA2-192s", "SLH-DSA", "signature", "192s", "", "", "",
+      "SLH-DSA-SHA2-192s", "SLH-DSA-SHA2-192s", "SLH-DSA", "signature", "SHA2-192s", "", "", "",
       {"keygen", "sign", "verify"}, 192, 3,
       "2.16.840.1.101.3.4.3.22", {}, QuantumSafety::Safe, false,
       "NIST FIPS 205 Level 3 Stateless Hash-Based Signature"
   });
   register_algo({
-      "SLH-DSA-SHA2-192f", "SLH-DSA-SHA2-192f", "SLH-DSA", "signature", "192f", "", "", "",
+      "SLH-DSA-SHA2-192f", "SLH-DSA-SHA2-192f", "SLH-DSA", "signature", "SHA2-192f", "", "", "",
       {"keygen", "sign", "verify"}, 192, 3,
       "2.16.840.1.101.3.4.3.23", {}, QuantumSafety::Safe, false,
       "NIST FIPS 205 Level 3 Stateless Hash-Based Signature"
   });
   register_algo({
-      "SLH-DSA-SHA2-256s", "SLH-DSA-SHA2-256s", "SLH-DSA", "signature", "256s", "", "", "",
+      "SLH-DSA-SHA2-256s", "SLH-DSA-SHA2-256s", "SLH-DSA", "signature", "SHA2-256s", "", "", "",
       {"keygen", "sign", "verify"}, 256, 5,
       "2.16.840.1.101.3.4.3.24", {}, QuantumSafety::Safe, false,
       "NIST FIPS 205 Level 5 Stateless Hash-Based Signature"
   });
   register_algo({
-      "SLH-DSA-SHA2-256f", "SLH-DSA-SHA2-256f", "SLH-DSA", "signature", "256f", "", "", "",
+      "SLH-DSA-SHA2-256f", "SLH-DSA-SHA2-256f", "SLH-DSA", "signature", "SHA2-256f", "", "", "",
       {"keygen", "sign", "verify"}, 256, 5,
       "2.16.840.1.101.3.4.3.25", {}, QuantumSafety::Safe, false,
       "NIST FIPS 205 Level 5 Stateless Hash-Based Signature"
   });
   register_algo({
-      "SLH-DSA-SHAKE-128s", "SLH-DSA-SHAKE-128s", "SLH-DSA", "signature", "128s", "", "", "",
+      "SLH-DSA-SHAKE-128s", "SLH-DSA-SHAKE-128s", "SLH-DSA", "signature", "SHAKE-128s", "", "", "",
       {"keygen", "sign", "verify"}, 128, 1,
       "2.16.840.1.101.3.4.3.26", {}, QuantumSafety::Safe, false,
       "NIST FIPS 205 Level 1 Stateless Hash-Based Signature"
   });
   register_algo({
-      "SLH-DSA-SHAKE-128f", "SLH-DSA-SHAKE-128f", "SLH-DSA", "signature", "128f", "", "", "",
+      "SLH-DSA-SHAKE-128f", "SLH-DSA-SHAKE-128f", "SLH-DSA", "signature", "SHAKE-128f", "", "", "",
       {"keygen", "sign", "verify"}, 128, 1,
       "2.16.840.1.101.3.4.3.27", {}, QuantumSafety::Safe, false,
       "NIST FIPS 205 Level 1 Stateless Hash-Based Signature"
   });
   register_algo({
-      "SLH-DSA-SHAKE-192s", "SLH-DSA-SHAKE-192s", "SLH-DSA", "signature", "192s", "", "", "",
+      "SLH-DSA-SHAKE-192s", "SLH-DSA-SHAKE-192s", "SLH-DSA", "signature", "SHAKE-192s", "", "", "",
       {"keygen", "sign", "verify"}, 192, 3,
       "2.16.840.1.101.3.4.3.28", {}, QuantumSafety::Safe, false,
       "NIST FIPS 205 Level 3 Stateless Hash-Based Signature"
   });
   register_algo({
-      "SLH-DSA-SHAKE-192f", "SLH-DSA-SHAKE-192f", "SLH-DSA", "signature", "192f", "", "", "",
+      "SLH-DSA-SHAKE-192f", "SLH-DSA-SHAKE-192f", "SLH-DSA", "signature", "SHAKE-192f", "", "", "",
       {"keygen", "sign", "verify"}, 192, 3,
       "2.16.840.1.101.3.4.3.29", {}, QuantumSafety::Safe, false,
       "NIST FIPS 205 Level 3 Stateless Hash-Based Signature"
   });
   register_algo({
-      "SLH-DSA-SHAKE-256s", "SLH-DSA-SHAKE-256s", "SLH-DSA", "signature", "256s", "", "", "",
+      "SLH-DSA-SHAKE-256s", "SLH-DSA-SHAKE-256s", "SLH-DSA", "signature", "SHAKE-256s", "", "", "",
       {"keygen", "sign", "verify"}, 256, 5,
       "2.16.840.1.101.3.4.3.30", {}, QuantumSafety::Safe, false,
       "NIST FIPS 205 Level 5 Stateless Hash-Based Signature"
   });
   register_algo({
-      "SLH-DSA-SHAKE-256f", "SLH-DSA-SHAKE-256f", "SLH-DSA", "signature", "256f", "", "", "",
+      "SLH-DSA-SHAKE-256f", "SLH-DSA-SHAKE-256f", "SLH-DSA", "signature", "SHAKE-256f", "", "", "",
       {"keygen", "sign", "verify"}, 256, 5,
       "2.16.840.1.101.3.4.3.31", {}, QuantumSafety::Safe, false,
       "NIST FIPS 205 Level 5 Stateless Hash-Based Signature"

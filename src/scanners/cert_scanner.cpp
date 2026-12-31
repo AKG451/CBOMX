@@ -147,32 +147,6 @@ std::string format_asn1_time(const DerTlv& tlv) {
 }
 
 std::string map_sig_oid_name(const std::string& oid) {
-  if (oid == "1.2.840.113549.1.1.11") return "sha256WithRSAEncryption";
-  if (oid == "1.2.840.113549.1.1.12") return "sha384WithRSAEncryption";
-  if (oid == "1.2.840.113549.1.1.13") return "sha512WithRSAEncryption";
-  if (oid == "1.2.840.113549.1.1.10") return "RSASSA-PSS";
-  if (oid == "1.2.840.113549.1.1.5") return "sha1WithRSAEncryption";
-  if (oid == "1.2.840.113549.1.1.4") return "md5WithRSAEncryption";
-  if (oid == "1.2.840.10045.4.3.2") return "ecdsa-with-SHA256";
-  if (oid == "1.2.840.10045.4.3.3") return "ecdsa-with-SHA384";
-  if (oid == "1.2.840.10045.4.3.4") return "ecdsa-with-SHA512";
-  if (oid == "1.3.101.112") return "Ed25519";
-  if (oid == "1.3.101.113") return "Ed448";
-  if (oid == "2.16.840.1.101.3.4.3.17") return "ML-DSA-44";
-  if (oid == "2.16.840.1.101.3.4.3.18") return "ML-DSA-65";
-  if (oid == "2.16.840.1.101.3.4.3.19") return "ML-DSA-87";
-  if (oid == "2.16.840.1.101.3.4.3.20") return "SLH-DSA-SHA2-128s";
-  if (oid == "2.16.840.1.101.3.4.3.21") return "SLH-DSA-SHA2-128f";
-  if (oid == "2.16.840.1.101.3.4.3.22") return "SLH-DSA-SHA2-192s";
-  if (oid == "2.16.840.1.101.3.4.3.23") return "SLH-DSA-SHA2-192f";
-  if (oid == "2.16.840.1.101.3.4.3.24") return "SLH-DSA-SHA2-256s";
-  if (oid == "2.16.840.1.101.3.4.3.25") return "SLH-DSA-SHA2-256f";
-  if (oid == "2.16.840.1.101.3.4.3.26") return "SLH-DSA-SHAKE-128s";
-  if (oid == "2.16.840.1.101.3.4.3.27") return "SLH-DSA-SHAKE-128f";
-  if (oid == "2.16.840.1.101.3.4.3.28") return "SLH-DSA-SHAKE-192s";
-  if (oid == "2.16.840.1.101.3.4.3.29") return "SLH-DSA-SHAKE-192f";
-  if (oid == "2.16.840.1.101.3.4.3.30") return "SLH-DSA-SHAKE-256s";
-  if (oid == "2.16.840.1.101.3.4.3.31") return "SLH-DSA-SHAKE-256f";
   if (auto algo = CryptoCatalog::instance().find_by_oid(oid)) return algo->name;
   return oid;
 }
@@ -230,6 +204,19 @@ int infer_rsa_bits_from_spki_bitstring(std::span<const uint8_t> bitstr) {
   size_t mod_bytes = mod_int->content.size();
   if (mod_int->content[0] == 0x00 && mod_bytes > 1) --mod_bytes;
   return static_cast<int>(mod_bytes * 8);
+}
+
+int legacy_named_curve_bits(std::string_view oid) {
+  // SEC 2 named curves below the policy's 224-bit EC key-size threshold.
+  constexpr std::string_view secg_prefix = "1.3.132.0.";
+  if (!oid.starts_with(secg_prefix)) return 0;
+  const auto number = oid.substr(secg_prefix.size());
+  if (number == "6" || number == "7") return 112;
+  if (number == "28" || number == "29") return 128;
+  if (number == "8" || number == "9" || number == "30") return 160;
+  if (number == "1" || number == "2" || number == "15") return 163;
+  if (number == "31") return 192;
+  return 0;
 }
 
 void scan_der_certs_in_buffer(std::span<const uint8_t> buf, std::string_view loc,
@@ -394,7 +381,9 @@ std::optional<CertificateInfo> CertScanner::parse_x509_der(std::span<const uint8
     if (auto pk_oid = read_der_tlv(alg_id->content, 0); pk_oid && pk_oid->tag == 0x06) {
       const std::string oid_str = decode_oid_bytes(pk_oid->content);
       info.public_key_oid = oid_str;
-      if (auto algo = CryptoCatalog::instance().find_by_oid(oid_str)) {
+      if (oid_str == "1.2.840.113549.1.1.10") {
+        info.public_key_algorithm = "RSA";
+      } else if (auto algo = CryptoCatalog::instance().find_by_oid(oid_str)) {
         info.public_key_algorithm = algo->id;
       } else {
         info.public_key_algorithm = map_pk_oid_name(oid_str);
@@ -407,8 +396,9 @@ std::optional<CertificateInfo> CertScanner::parse_x509_der(std::span<const uint8
         // Check curve parameter OID if EC
         if (auto param = read_der_tlv(alg_id->content, pk_oid->full.size());
             param && param->tag == 0x06) {
-          const std::string curve_oid = decode_oid_bytes(param->content);
-          if (auto calgo = CryptoCatalog::instance().find_by_oid(curve_oid)) {
+          info.public_key_curve_oid = decode_oid_bytes(param->content);
+          if (auto calgo = CryptoCatalog::instance().find_by_oid(info.public_key_curve_oid);
+              calgo && calgo->family == "ECDSA" && !calgo->curve.empty()) {
             info.public_key_algorithm = calgo->id;
             if (!calgo->parameter_set.empty()) {
               int bits = 0;
@@ -419,6 +409,8 @@ std::optional<CertificateInfo> CertScanner::parse_x509_der(std::span<const uint8
                 info.public_key_bits = bits;
               }
             }
+          } else {
+            info.public_key_bits = legacy_named_curve_bits(info.public_key_curve_oid);
           }
         }
       }

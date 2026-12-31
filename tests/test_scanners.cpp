@@ -46,9 +46,12 @@ TEST_CASE("SymbolScanner detects classical and PQC symbols across ecosystems", "
   REQUIRE(has_asset(findings, "AES-256-GCM"));
   REQUIRE(has_asset(findings, "ML-KEM-768"));
   REQUIRE(has_asset(findings, "ML-DSA-65"));
-  REQUIRE(has_asset(findings, "AES"));
-  REQUIRE(has_asset(findings, "SHA-256"));
-  REQUIRE(findings.size() == 5);  // printf must not match
+  REQUIRE_FALSE(has_asset(findings, "AES"));
+  REQUIRE_FALSE(has_asset(findings, "SHA-256"));
+  REQUIRE(findings.size() == 3);
+  REQUIRE(findings[0].occurrence.method == DetectionMethod::ImportedSymbol);
+  REQUIRE(findings[1].occurrence.method == DetectionMethod::ImportedSymbol);
+  REQUIRE(findings[2].occurrence.method == DetectionMethod::Symbol);
 }
 
 TEST_CASE("OidScanner detects DER and ASCII OIDs including PQC FIPS 203/204", "[scanners][oid]") {
@@ -116,10 +119,18 @@ TEST_CASE("CertScanner parses real PEM/DER X.509 certificate and detects PEM pri
   const auto cert_path = tmp_dir / "test_cert.pem";
   const auto key_path = tmp_dir / "test_key.pem";
 
+  const std::string null_redir =
+#ifdef _WIN32
+      " >NUL 2>&1";
+#else
+      " >/dev/null 2>&1";
+#endif
   const std::string cmd =
-      "openssl req -x509 -newkey rsa:2048 -keyout " + key_path.string() + " -out " +
-      cert_path.string() + " -days 30 -nodes -subj '/CN=bin-cbom-test/O=OpenSource' >/dev/null 2>&1";
+      "openssl req -x509 -newkey rsa:2048 -keyout \"" + key_path.string() + "\" -out \"" +
+      cert_path.string() + "\" -days 30 -nodes -subj \"/CN=bin-cbom-test/O=OpenSource\"" +
+      null_redir;
   if (std::system(cmd.c_str()) != 0) {
+    std::filesystem::remove_all(tmp_dir);
     SUCCEED("openssl CLI not available; skipping live X.509 test");
     return;
   }
@@ -181,8 +192,15 @@ int main(int argc, char** argv) {
 )";
   }
 
+  const std::string null_redir =
+#ifdef _WIN32
+      " >NUL 2>&1";
+#else
+      " >/dev/null 2>&1";
+#endif
   const std::string compile_cmd =
-      "gcc -O2 " + src_path.string() + " -o " + bin_path.string() + " && strip -s " + bin_path.string();
+      "gcc -O2 \"" + src_path.string() + "\" -o \"" + bin_path.string() + "\"" + null_redir +
+      " && strip -s \"" + bin_path.string() + "\"" + null_redir;
   if (std::system(compile_cmd.c_str()) != 0) {
     std::filesystem::remove_all(tmp_dir);
     SUCCEED("gcc/strip not available; skipping compiled stripped ELF test");
@@ -196,6 +214,12 @@ int main(int argc, char** argv) {
   BinaryScanner scanner;
   const auto results = scanner.scan_buffer(data, "sample.elf", false);
   REQUIRE(results.size() == 1);
+#ifndef __linux__
+  if (results[0].format != BinaryFormat::Elf) {
+    SUCCEED("Host gcc did not emit an ELF binary; skipping ELF-specific assertion");
+    return;
+  }
+#endif
   REQUIRE(results[0].format == BinaryFormat::Elf);
   REQUIRE(has_asset(results[0].findings, "AES"));
   REQUIRE(has_asset(results[0].findings, "ML-KEM"));
@@ -448,12 +472,12 @@ TEST_CASE("SymbolScanner detects OpenSSL 3.x, libgcrypt, Nettle, Go, Rust and ma
   SymbolScanner scanner;
   const auto pe_findings = scanner.scan(bin);
   REQUIRE(has_asset(pe_findings, "RSA"));
-  REQUIRE(has_asset(pe_findings, "HKDF"));
+  REQUIRE_FALSE(has_asset(pe_findings, "HKDF"));
   REQUIRE(has_asset(pe_findings, "TLS"));
   REQUIRE(has_asset(pe_findings, "TLS-1.3"));
   REQUIRE(has_asset(pe_findings, "AES"));
   REQUIRE(has_asset(pe_findings, "ML-KEM-768"));
-  REQUIRE(has_asset(pe_findings, "AES-256-GCM"));
+  REQUIRE_FALSE(has_asset(pe_findings, "AES-256-GCM"));
   REQUIRE(has_asset(pe_findings, "ML-KEM"));
   REQUIRE(has_asset(pe_findings, "X448"));
 
@@ -601,4 +625,40 @@ TEST_CASE("ProtocolScanner detects weak TLS suites and PQC hybrid suites in a si
   REQUIRE(has_rc4_suite);
   REQUIRE(has_secp_pqc);
   REQUIRE(has_kyber_draft);
+}
+
+TEST_CASE("Generic crypto API symbols do not identify algorithms", "[scanners][symbol][regression]") {
+  ParsedBinary binary;
+  binary.path = "generic-api";
+  for (const auto* name : {"EVP_KEM_fetch", "OQS_KEM_alg_identifier", "OQS_SIG_alg_count",
+                          "EVP_DigestSign", "gcry_cipher_setkey", "gcry_pk_genkey",
+                          "SecKeyCreateSignature", "ring::signature", "ring::agreement",
+                          "pqcrystals_generic"}) {
+    SymbolInfo symbol;
+    symbol.name = name;
+    symbol.is_import = true;
+    binary.symbols.push_back(std::move(symbol));
+  }
+  REQUIRE(SymbolScanner{}.scan(binary).empty());
+}
+
+TEST_CASE("Split SHA-1 IV signature requires executable x86-64 bytes", "[scanners][constant][regression]") {
+  const std::vector<uint8_t> code = {
+      0x48, 0xb8, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef,
+      0x48, 0x89, 0x07,
+      0x48, 0xb8, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10,
+      0x48, 0x89, 0x47, 0x08,
+      0xc7, 0x47, 0x10, 0xf0, 0xe1, 0xd2, 0xc3, 0xc3,
+  };
+  ParsedBinary binary;
+  binary.path = "stripped";
+  binary.arch = Architecture::X86_64;
+  binary.sections.push_back({".text", 0, 0, code.size(), true});
+  ConstantScanner scanner;
+  REQUIRE(has_asset(scanner.scan(code, &binary), "SHA-1"));
+  binary.sections.front().executable = false;
+  REQUIRE_FALSE(has_asset(scanner.scan(code, &binary), "SHA-1"));
+  binary.sections.front().executable = true;
+  binary.sections.front().size = 24;
+  REQUIRE_FALSE(has_asset(scanner.scan(code, &binary), "SHA-1"));
 }

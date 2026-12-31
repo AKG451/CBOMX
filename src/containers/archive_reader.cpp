@@ -52,6 +52,15 @@ bool is_zero_block(const uint8_t* blk) {
   return true;
 }
 
+bool valid_tar_checksum(const uint8_t* header) {
+  const uint64_t expected = parse_tar_number(header + 148, 8);
+  uint64_t sum = 0;
+  for (size_t i = 0; i < 512; ++i) {
+    sum += (i >= 148 && i < 156) ? static_cast<uint64_t>(' ') : header[i];
+  }
+  return expected != 0 && sum == expected;
+}
+
 std::optional<std::string> extract_pax_path(std::span<const uint8_t> pax_data) {
   std::string_view sv(reinterpret_cast<const char*>(pax_data.data()), pax_data.size());
   size_t pos = 0;
@@ -115,7 +124,7 @@ std::optional<std::vector<uint8_t>> decompress_zlib_internal(std::span<const uin
   } while (true);
 
   inflateEnd(&zs);
-  if (out.empty() && !data.empty() && ret != Z_STREAM_END) return std::nullopt;
+  if (ret != Z_STREAM_END) return std::nullopt;
   return out;
 }
 
@@ -173,7 +182,7 @@ std::optional<std::vector<uint8_t>> decompress_internal(std::span<const uint8_t>
     }
 
     ZSTD_freeDStream(dstream);
-    if (out.empty() && !data.empty() && !stream_complete) {
+    if (!stream_complete) {
       return std::nullopt;
     }
     return out;
@@ -269,12 +278,7 @@ bool ArchiveReader::is_tar(std::span<const uint8_t> data) {
   if (data.size() < 512) return false;
   if (std::memcmp(data.data() + 257, "ustar", 5) == 0) return true;
   // Also allow older V7 tar if checksum validates
-  const uint64_t expected = parse_tar_number(data.data() + 148, 8);
-  uint64_t sum = 0;
-  for (size_t i = 0; i < 512; ++i) {
-    sum += (i >= 148 && i < 156) ? static_cast<uint64_t>(' ') : static_cast<uint64_t>(data[i]);
-  }
-  return expected != 0 && sum == expected;
+  return valid_tar_checksum(data.data());
 }
 
 bool ArchiveReader::is_cpio(std::span<const uint8_t> data) {
@@ -299,7 +303,10 @@ bool ArchiveReader::walk_tar(std::span<const uint8_t> data,
     tar_span = decompressed_storage;
   }
 
-  if (!is_tar(tar_span)) return false;
+  if (!is_tar(tar_span)) {
+    return tar_span.size() >= 1024 && is_zero_block(tar_span.data()) &&
+           is_zero_block(tar_span.data() + 512);
+  }
 
   std::optional<std::string> next_long_name;
   size_t total_bytes = 0;
@@ -308,7 +315,11 @@ bool ArchiveReader::walk_tar(std::span<const uint8_t> data,
   while (pos + 512 <= tar_span.size()) {
     const uint8_t* hdr = tar_span.data() + pos;
     pos += 512;
-    if (is_zero_block(hdr)) break;
+    if (is_zero_block(hdr)) return true;
+    if (!valid_tar_checksum(hdr)) {
+      if (truncated) *truncated = true;
+      return false;
+    }
 
     const uint64_t file_size = parse_tar_number(hdr + 124, 12);
     const char typeflag = hdr[156] == '\0' ? '0' : static_cast<char>(hdr[156]);
@@ -326,16 +337,11 @@ bool ArchiveReader::walk_tar(std::span<const uint8_t> data,
 
     if (file_size > tar_span.size() - pos) {
       if (truncated) *truncated = true;
-      break;
+      return true;
     }
     const uint64_t padded_u64 = ((file_size + 511ULL) / 512ULL) * 512ULL;
     if (padded_u64 > tar_span.size() - pos) {
-      // Allow reading payload if padding at EOF was slightly short, then stop
-      // after processing this entry if needed, or mark truncated
-      if (padded_u64 - file_size > 512ULL) {
-        if (truncated) *truncated = true;
-        break;
-      }
+      if (truncated) *truncated = true;
     }
     const auto payload = tar_span.subspan(pos, static_cast<size_t>(file_size));
     const size_t advance = static_cast<size_t>(
@@ -380,16 +386,18 @@ bool ArchiveReader::walk_tar(std::span<const uint8_t> data,
       view.data = payload;
     }
     if (!cb(view)) {
-      break;
+      return true;
     }
   }
 
+  if (truncated) *truncated = true;
   return true;
 }
 
 std::optional<std::vector<ArchiveEntry>> ArchiveReader::read_tar(std::span<const uint8_t> data,
                                                                  size_t max_output_bytes) {
   std::vector<ArchiveEntry> entries;
+  bool truncated = false;
   const bool ok = walk_tar(
       data,
       [&entries](const TarEntryView& view) {
@@ -402,13 +410,14 @@ std::optional<std::vector<ArchiveEntry>> ArchiveReader::read_tar(std::span<const
         entries.push_back(std::move(entry));
         return true;
       },
-      max_output_bytes, nullptr);
-  if (!ok) return std::nullopt;
+      max_output_bytes, &truncated);
+  if (!ok || truncated) return std::nullopt;
   return entries;
 }
 
 std::optional<std::vector<ArchiveEntry>> ArchiveReader::read_cpio(std::span<const uint8_t> data,
-                                                                  size_t max_output_bytes) {
+                                                                  size_t max_output_bytes,
+                                                                  bool stop_at_trailer) {
   std::vector<uint8_t> decompressed_storage;
   std::span<const uint8_t> span = data;
   const auto comp = sniff_compression(data);
@@ -421,53 +430,57 @@ std::optional<std::vector<ArchiveEntry>> ArchiveReader::read_cpio(std::span<cons
 
   if (!is_cpio(span)) return std::nullopt;
 
-  auto parse_hex8 = [](const uint8_t* p) -> uint32_t {
-    uint32_t val = 0;
-    for (int i = 0; i < 8; ++i) {
-      const char c = static_cast<char>(p[i]);
-      val <<= 4;
-      if (c >= '0' && c <= '9') val |= static_cast<uint32_t>(c - '0');
-      else if (c >= 'a' && c <= 'f') val |= static_cast<uint32_t>(c - 'a' + 10);
-      else if (c >= 'A' && c <= 'F') val |= static_cast<uint32_t>(c - 'A' + 10);
-    }
-    return val;
+  auto parse_hex8 = [](const uint8_t* p) -> std::optional<uint32_t> {
+    const auto begin = reinterpret_cast<const char*>(p);
+    uint32_t value = 0;
+    const auto [end, error] = std::from_chars(begin, begin + 8, value, 16);
+    if (error != std::errc{} || end != begin + 8) return std::nullopt;
+    return value;
   };
 
   std::vector<ArchiveEntry> entries;
   size_t pos = 0;
   size_t total_bytes = 0;
 
-  while (pos + 110 <= span.size()) {
-    if (std::memcmp(span.data() + pos, "070701", 6) != 0 &&
-        std::memcmp(span.data() + pos, "070702", 6) != 0) {
-      break;
-    }
-    const uint32_t mode = parse_hex8(span.data() + pos + 14);
-    const uint32_t filesize = parse_hex8(span.data() + pos + 54);
-    const uint32_t namesize = parse_hex8(span.data() + pos + 94);
+  while (pos < span.size()) {
+    // Linux initramfs permits zero padding and concatenated newc archives.
+    while (pos < span.size() && span[pos] == 0) ++pos;
+    if (pos == span.size()) break;
+    if (!is_cpio(span.subspan(pos))) return std::nullopt;
+    const auto mode = parse_hex8(span.data() + pos + 14);
+    const auto file_size = parse_hex8(span.data() + pos + 54);
+    const auto name_size = parse_hex8(span.data() + pos + 94);
     pos += 110;
-    if (namesize == 0 || namesize > span.size() - pos) break;
+    if (!mode || !file_size || !name_size || *name_size == 0 ||
+        *name_size > span.size() - pos || span[pos + *name_size - 1] != 0) {
+      return std::nullopt;
+    }
 
-    std::string raw_name(reinterpret_cast<const char*>(span.data() + pos), namesize);
+    std::string raw_name(reinterpret_cast<const char*>(span.data() + pos), *name_size);
     while (!raw_name.empty() && raw_name.back() == '\0') raw_name.pop_back();
-    const size_t name_padded = (110 + namesize + 3) & ~size_t{3};
+    const size_t name_padded = (110 + static_cast<size_t>(*name_size) + 3) & ~size_t{3};
     pos = pos - 110 + name_padded;
-    if (pos > span.size() || raw_name == "TRAILER!!!") break;
+    if (pos > span.size()) return std::nullopt;
+    if (raw_name == "TRAILER!!!") {
+      if (*file_size != 0) return std::nullopt;
+      if (stop_at_trailer) return entries;
+      continue;
+    }
 
-    if (filesize > span.size() - pos) break;
-    const auto payload = span.subspan(pos, filesize);
-    const size_t file_padded = (filesize + 3) & ~size_t{3};
+    if (*file_size > span.size() - pos || *file_size > max_output_bytes ||
+        total_bytes > max_output_bytes - *file_size) return std::nullopt;
+    const auto payload = span.subspan(pos, *file_size);
+    const size_t file_padded = (static_cast<size_t>(*file_size) + 3) & ~size_t{3};
     pos += std::min(file_padded, span.size() - pos);
 
     const std::string clean = sanitize_archive_path(raw_name);
     if (clean.empty()) continue;
 
-    if (payload.size() > max_output_bytes || total_bytes > max_output_bytes - payload.size()) break;
     total_bytes += payload.size();
 
     ArchiveEntry entry;
     entry.path = clean;
-    const bool is_reg = (mode & 0170000U) == 0100000U;
+    const bool is_reg = (*mode & 0170000U) == 0100000U;
     entry.typeflag = is_reg ? '0' : '5';
     if (is_reg) {
       entry.data.assign(payload.begin(), payload.end());

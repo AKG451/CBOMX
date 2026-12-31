@@ -5,11 +5,18 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  build-and-test:
+  linux:
+    name: Linux (${{ matrix.compiler }}, sanitizers=${{ matrix.sanitizers }})
     runs-on: ubuntu-22.04
     strategy:
+      fail-fast: false
       matrix:
         compiler: [ g++, clang++ ]
         sanitizers: [ OFF, ON ]
@@ -23,7 +30,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build nlohmann-json3-dev \
-            zlib1g-dev libzstd-dev liblzma-dev catch2
+            zlib1g-dev libzstd-dev liblzma-dev catch2 python3-pip
+          python3 -m pip install --no-cache-dir jsonschema referencing pyyaml rfc3339-validator
 
       - name: Configure
         env:
@@ -39,9 +47,192 @@ jobs:
       - name: Run tests
         run: ctest --test-dir build --output-on-failure
 
-      - name: CLI and action.yml smoke check
+      - name: CLI, YAML, and action.yml smoke check
+        if: matrix.sanitizers == 'OFF'
         run: |
-          ./build/bin-cbom --version
-          ./build/bin-cbom scan ./build/bin-cbom --spec 1.7 --format summary --sarif /tmp/smoke.sarif
+          ./build/cbomx --version
+          ./build/cbomx scan ./build/cbomx --spec 1.7 --format summary --sarif /tmp/smoke.sarif
           test -s /tmp/smoke.sarif
-          python3 -c "import yaml; d = yaml.safe_load(open('action.yml')); assert d['runs']['using'] == 'composite'"
+          python3 -c "import yaml; yaml.safe_load(open('.github/workflows/ci.yml')); d = yaml.safe_load(open('action.yml')); assert d['runs']['using'] == 'composite'"
+
+      - name: Exercise the local composite action
+        if: matrix.compiler == 'g++' && matrix.sanitizers == 'OFF'
+        uses: ./
+        with:
+          target: ./build/cbomx
+          output: /tmp/action.cbom.json
+
+      - name: Validate CycloneDX 1.6 and 1.7 outputs against official schemas
+        if: matrix.compiler == 'g++' && matrix.sanitizers == 'OFF'
+        run: |
+          mkdir -p /tmp/cbom-fixture
+          openssl req -x509 -newkey rsa:2048 \
+            -keyout /tmp/cbom-fixture/test_key.pem \
+            -out /tmp/cbom-fixture/test_cert.pem \
+            -days 30 -nodes -subj "/CN=cbomx-ci/O=OpenSource"
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime192v1 \
+            -keyout /tmp/cbom-fixture/weak_ec_key.pem \
+            -out /tmp/cbom-fixture/weak_ec_cert.pem \
+            -days 30 -nodes -subj "/CN=cbomx-weak-curve"
+          policy_exit=0
+          ./build/cbomx scan /tmp/cbom-fixture/weak_ec_cert.pem --fail-on-broken --format summary > /tmp/weak-curve.txt || policy_exit=$?
+          test "$policy_exit" -eq 2
+          grep -q 'CRYPTO-WEAK-CURVE-001' /tmp/weak-curve.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          # Embed DER OIDs for AES-256-GCM, ML-KEM-768, ECDSA-P256, Ed25519, RSA + TLS protocol strings
+          blobs = [
+              bytes([0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x2e]),
+              bytes([0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x04, 0x02]),
+              bytes([0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]),
+              bytes([0x06, 0x03, 0x2b, 0x65, 0x70]),
+              bytes([0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01]),
+              b"TLS_AES_256_GCM_SHA384 TLSv1.2",
+          ]
+          Path("/tmp/cbom-fixture/rich_fixture.bin").write_bytes(b"\x00" * 16 + b"\x00".join(blobs) + b"\x00" * 16)
+          PY
+          ./build/cbomx scan ./build/cbomx --spec 1.6 -o /tmp/cbom-self-1.6.json --quiet
+          ./build/cbomx scan ./build/cbomx --spec 1.7 -o /tmp/cbom-self-1.7.json --quiet
+          ./build/cbomx scan /tmp/cbom-fixture --raw --spec 1.6 -o /tmp/cbom-rich-1.6.json --quiet
+          ./build/cbomx scan /tmp/cbom-fixture --raw --spec 1.7 -o /tmp/cbom-rich-1.7.json --quiet
+          CBOMX_SCHEMA_FIXTURES=/tmp ./build/bin_cbom_tests '[all-catalog]'
+          python3 scripts/validate_cbom.py --spec 1.6 /tmp/cbom-self-1.6.json /tmp/cbom-rich-1.6.json /tmp/catalog-1.6.json examples/sha1-demo-1.6.cbom.json
+          python3 scripts/validate_cbom.py --spec 1.7 /tmp/cbom-self-1.7.json /tmp/cbom-rich-1.7.json /tmp/catalog-1.7.json /tmp/action.cbom.json examples/sha1-demo-1.7.cbom.json
+
+      - name: Gate Linux OpenSSL detection fixtures
+        if: matrix.compiler == 'g++' && matrix.sanitizers == 'OFF'
+        run: |
+          sudo apt-get install -y libssl-dev gcc-11 clang-14 llvm-14-dev
+          python3 scripts/benchmark_detection.py --cc gcc-11 --cc clang-14 --lto --require-perfect > /tmp/detection.json
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.compiler == 'g++' && matrix.sanitizers == 'OFF'
+        with:
+          name: detection-matrix
+          path: /tmp/detection.json
+          if-no-files-found: error
+
+  pqc:
+    name: liboqs detection fixtures
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build nlohmann-json3-dev zlib1g-dev libssl-dev
+
+      - name: Build CBOMx and the pinned liboqs fixture
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBIN_CBOM_BUILD_TESTS=OFF
+          cmake --build build
+          curl --fail --silent --show-error --location --retry 3 \
+            https://codeload.github.com/open-quantum-safe/liboqs/tar.gz/refs/tags/0.16.0 \
+            -o /tmp/liboqs-0.16.0.tar.gz
+          echo '162d5b510518ee5f285f82fa1f16402a885176e818bf1b1a4c3c91c9a2f01eae  /tmp/liboqs-0.16.0.tar.gz' | sha256sum -c
+          mkdir -p /tmp/liboqs-src
+          tar -xzf /tmp/liboqs-0.16.0.tar.gz --strip-components=1 -C /tmp/liboqs-src
+          cmake -S /tmp/liboqs-src -B /tmp/liboqs-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DOQS_BUILD_ONLY_LIB=ON -DOQS_USE_OPENSSL=OFF \
+            '-DOQS_MINIMAL_BUILD=KEM_ml_kem_768;SIG_ml_dsa_65;SIG_slh_dsa_pure_sha2_128s'
+          cmake --build /tmp/liboqs-build
+
+      - name: Gate detection of ML-KEM, ML-DSA and SLH-DSA
+        run: |
+          python3 scripts/benchmark_detection.py --pqc-library /tmp/liboqs-build/lib/liboqs.a \
+            --require-perfect > /tmp/detection-pqc.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: detection-pqc
+          path: /tmp/detection-pqc.json
+          if-no-files-found: error
+
+  macos:
+    name: macOS (arm64 Mach-O, clang++)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          brew update
+          brew install cmake ninja nlohmann-json zlib zstd xz
+
+      - name: Configure
+        env:
+          CXX: clang++
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DZLIB_ROOT="$(brew --prefix zlib)"
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Run tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: CLI smoke check
+        run: |
+          ./build/cbomx --version
+          ./build/cbomx scan ./build/cbomx --spec 1.7 --format summary
+
+      - name: Install and test the Homebrew formula from this commit
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          git branch cbomx-formula-ci HEAD
+          brew tap cbomx/ci "file://$GITHUB_WORKSPACE"
+          formula="$(brew --repository cbomx/ci)/Formula/cbomx.rb"
+          python3 - "$formula" <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import sys
+
+          formula = Path(sys.argv[1])
+          checkout = Path(os.environ["GITHUB_WORKSPACE"]).as_uri()
+          source = 'head "https://github.com/AKG451/CBOMX.git", branch: "main"'
+          contents = formula.read_text()
+          assert source in contents
+          formula.write_text(contents.replace(source, f'head {json.dumps(checkout)}, branch: "cbomx-formula-ci"'))
+          PY
+          brew install --HEAD cbomx/ci/cbomx
+          brew test --HEAD cbomx/ci/cbomx
+
+  windows:
+    name: Windows (MSVC, x64 PE32+)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies via vcpkg
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install `
+            nlohmann-json:x64-windows `
+            zlib:x64-windows `
+            zstd:x64-windows `
+            liblzma:x64-windows
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          cmake -S . -B build `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows
+
+      - name: Build
+        shell: pwsh
+        run: cmake --build build --config RelWithDebInfo
+
+      - name: Run tests
+        shell: pwsh
+        run: ctest --test-dir build -C RelWithDebInfo --output-on-failure
+
+      - name: CLI smoke check
+        shell: pwsh
+        run: |
+          .\build\RelWithDebInfo\cbomx.exe --version
+          .\build\RelWithDebInfo\cbomx.exe scan .\build\RelWithDebInfo\cbomx.exe --spec 1.7 --format summary

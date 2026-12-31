@@ -4,6 +4,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <ctime>
 #include <iomanip>
 #include <random>
 #include <sstream>
@@ -60,7 +61,11 @@ std::string current_iso8601_utc() {
   const auto now = std::chrono::system_clock::now();
   const auto time_t_now = std::chrono::system_clock::to_time_t(now);
   std::tm utc_tm{};
+#ifdef _WIN32
+  gmtime_s(&utc_tm, &time_t_now);
+#else
   gmtime_r(&time_t_now, &utc_tm);
+#endif
   std::ostringstream oss;
   oss << std::put_time(&utc_tm, "%Y-%m-%dT%H:%M:%SZ");
   return oss.str();
