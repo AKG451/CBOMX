@@ -34,6 +34,7 @@ Download the [CycloneDX 1.7 sample](examples/sha1-demo-1.7.cbom.json), the [Cycl
 
 [Coverage and limitations](LIMITATIONS.md) and [roadmap](ROADMAP.md).
 
+If you try the alpha, [share your installation or scan result](https://github.com/AKG451/CBOMX/issues/new?template=alpha_feedback.yml).
 
 ---
 

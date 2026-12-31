@@ -54,6 +54,28 @@ TEST_CASE("SymbolScanner detects classical and PQC symbols across ecosystems", "
   REQUIRE(findings[2].occurrence.method == DetectionMethod::Symbol);
 }
 
+#ifdef CBOMX_PE_FIXTURE_PATH
+TEST_CASE("BinaryScanner reports a compiled PE CNG import as external evidence",
+          "[scanners][pe][fixture]") {
+  const std::filesystem::path fixture(CBOMX_PE_FIXTURE_PATH);
+  std::ifstream input(fixture, std::ios::binary);
+  REQUIRE(input.is_open());
+  const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(input)),
+                                   std::istreambuf_iterator<char>());
+
+  const auto artifacts = BinaryScanner{}.scan_buffer(bytes, fixture.filename().string());
+  REQUIRE(artifacts.size() == 1);
+  REQUIRE(artifacts[0].format == BinaryFormat::Pe);
+  const auto& findings = artifacts[0].findings;
+  const auto finding = std::find_if(findings.begin(), findings.end(), [](const CryptoFinding& f) {
+    return f.asset_id == "PBKDF2" && f.occurrence.symbol == "BCryptDeriveKeyPBKDF2";
+  });
+  REQUIRE(finding != findings.end());
+  REQUIRE(finding->occurrence.method == DetectionMethod::ImportedSymbol);
+  REQUIRE(evidence_kind(finding->occurrence.method) == "external-dependency");
+}
+#endif
+
 TEST_CASE("OidScanner detects DER and ASCII OIDs including PQC FIPS 203/204", "[scanners][oid]") {
   const auto der_rsa = OidScanner::encode_der_oid("1.2.840.113549.1.1.1");
   const auto der_mlkem = OidScanner::encode_der_oid("2.16.840.1.101.3.4.4.2");

@@ -300,6 +300,16 @@ if(BIN_CBOM_BUILD_TESTS)
       BIN_CBOM_EXE_PATH="$<TARGET_FILE:cbomx>"
   )
 
+  if(WIN32)
+    add_executable(cbomx_pe_cng_fixture tests/fixtures/windows_cng_pbkdf2.cpp)
+    target_link_libraries(cbomx_pe_cng_fixture PRIVATE bcrypt)
+    add_dependencies(bin_cbom_tests cbomx_pe_cng_fixture)
+    target_compile_definitions(bin_cbom_tests PRIVATE
+      CBOMX_PE_FIXTURE_PATH="$<TARGET_FILE:cbomx_pe_cng_fixture>"
+    )
+    add_test(NAME cbomx_pe_cng_fixture_runs COMMAND cbomx_pe_cng_fixture)
+  endif()
+
   if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(bin_cbom_tests PRIVATE -Wall -Wextra -Wpedantic)
     if(BIN_CBOM_STATIC_LINK AND UNIX AND NOT APPLE AND NOT BIN_CBOM_ENABLE_SANITIZERS)
