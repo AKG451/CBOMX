@@ -135,12 +135,11 @@ TEST_CASE("CertScanner parses real PEM/DER X.509 certificate and detects PEM pri
     return;
   }
 
-  std::ifstream cf(cert_path, std::ios::binary);
-  std::string cert_pem((std::istreambuf_iterator<char>(cf)), std::istreambuf_iterator<char>());
-  std::ifstream kf(key_path, std::ios::binary);
-  std::string key_pem((std::istreambuf_iterator<char>(kf)), std::istreambuf_iterator<char>());
-
-  const std::string combined = cert_pem + "\n" + key_pem;
+  const auto read_pem = [](const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+  };
+  const std::string combined = read_pem(cert_path) + "\n" + read_pem(key_path);
   std::span<const uint8_t> span(reinterpret_cast<const uint8_t*>(combined.data()), combined.size());
 
   CertScanner scanner;
@@ -209,6 +208,7 @@ int main(int argc, char** argv) {
 
   std::ifstream bf(bin_path, std::ios::binary);
   std::vector<uint8_t> data((std::istreambuf_iterator<char>(bf)), std::istreambuf_iterator<char>());
+  bf.close();
   std::filesystem::remove_all(tmp_dir);
 
   BinaryScanner scanner;

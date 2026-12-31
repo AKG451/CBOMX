@@ -1,12 +1,13 @@
 #include <catch2/catch.hpp>
 
+#include "cli_test_utils.hpp"
+
 #include "bin_cbom/cbom/cbom_builder.hpp"
 #include "bin_cbom/cbom/cyclonedx_writer.hpp"
 #include "bin_cbom/cbom/policy_engine.hpp"
 #include "bin_cbom/cbom/waiver_engine.hpp"
 #include "bin_cbom/scanners/oid_scanner.hpp"
 
-#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -18,29 +19,9 @@ using namespace bin_cbom;
 
 namespace {
 
-int extract_exit_code(int rc) {
-#ifdef _WIN32
-  return rc;
-#else
-  if (rc == -1) return -1;
-  if ((rc & 0x7f) == 0) {
-    return (rc >> 8) & 0xff;
-  }
-  return -1;
-#endif
-}
-
-std::string dev_null_redirect() {
-#ifdef _WIN32
-  return " >NUL 2>&1";
-#else
-  return " >/dev/null 2>&1";
-#endif
-}
-
-std::string quote_arg(const std::string& s) {
-  return "\"" + s + "\"";
-}
+using cli_test::null_redirect;
+using cli_test::quote_arg;
+using cli_test::run_command;
 
 nlohmann::json make_algo_component(std::string ref,
                                    std::string asset_id,
@@ -469,17 +450,13 @@ TEST_CASE("CLI scan, check, and diff enforce waivers, baseline gating, and exit 
   }
 
   const std::string exe = quote_arg(BIN_CBOM_EXE_PATH);
-  const std::string redir = " --include-identifier-references" + dev_null_redirect();
+  const std::string redir = " --include-identifier-references" + null_redirect();
 
   // Generate baseline & current CBOMs
-  REQUIRE(extract_exit_code(std::system(
-              (exe + " scan " + quote_arg(base_bin.string()) + " --raw -o " +
-               quote_arg(base_cbom.string()) + " --quiet")
-                  .c_str())) == 0);
-  REQUIRE(extract_exit_code(std::system(
-              (exe + " scan " + quote_arg(new_bin.string()) + " --raw -o " +
-               quote_arg(new_cbom.string()) + " --quiet")
-                  .c_str())) == 0);
+  REQUIRE(run_command(exe + " scan " + quote_arg(base_bin.string()) + " --raw -o " +
+                      quote_arg(base_cbom.string()) + " --quiet") == 0);
+  REQUIRE(run_command(exe + " scan " + quote_arg(new_bin.string()) + " --raw -o " +
+                      quote_arg(new_cbom.string()) + " --quiet") == 0);
 
   // Write waiver files
   {
@@ -543,72 +520,52 @@ TEST_CASE("CLI scan, check, and diff enforce waivers, baseline gating, and exit 
   }
 
   // 1. Active waiver suppresses broken (exit 0) and QV (exit 0) in `check` and `scan`
-  REQUIRE(extract_exit_code(std::system(
-              (exe + " check " + quote_arg(base_cbom.string()) + " --waiver " +
-               quote_arg(active_waiver.string()) +
-               " --fail-on-broken --fail-on-quantum-vulnerable" + redir)
-                  .c_str())) == 0);
-  REQUIRE(extract_exit_code(std::system(
-              (exe + " scan " + quote_arg(base_bin.string()) + " --raw --waiver " +
-               quote_arg(active_waiver.string()) +
-               " --fail-on-broken --fail-on-quantum-vulnerable --format summary --quiet" + redir)
-                  .c_str())) == 0);
+  REQUIRE(run_command(exe + " check " + quote_arg(base_cbom.string()) + " --waiver " +
+                      quote_arg(active_waiver.string()) +
+                      " --fail-on-broken --fail-on-quantum-vulnerable" + redir) == 0);
+  REQUIRE(run_command(exe + " scan " + quote_arg(base_bin.string()) + " --raw --waiver " +
+                      quote_arg(active_waiver.string()) +
+                      " --fail-on-broken --fail-on-quantum-vulnerable --format summary --quiet" +
+                      redir) == 0);
 
   // 2. Expired waiver does NOT suppress broken (exit 2) or QV (exit 3)
-  REQUIRE(extract_exit_code(std::system(
-              (exe + " check " + quote_arg(base_cbom.string()) + " --waiver " +
-               quote_arg(expired_waiver.string()) + " --fail-on-broken" + redir)
-                  .c_str())) == 2);
-  REQUIRE(extract_exit_code(std::system(
-              (exe + " check " + quote_arg(base_cbom.string()) + " --waiver " +
-               quote_arg(expired_waiver.string()) + " --fail-on-quantum-vulnerable" + redir)
-                  .c_str())) == 3);
+  REQUIRE(run_command(exe + " check " + quote_arg(base_cbom.string()) + " --waiver " +
+                      quote_arg(expired_waiver.string()) + " --fail-on-broken" + redir) == 2);
+  REQUIRE(run_command(exe + " check " + quote_arg(base_cbom.string()) + " --waiver " +
+                      quote_arg(expired_waiver.string()) + " --fail-on-quantum-vulnerable" + redir) == 3);
 
   // 3. Malformed / invalid-date waiver exits 1
-  REQUIRE(extract_exit_code(std::system(
-              (exe + " check " + quote_arg(base_cbom.string()) + " --waiver " +
-               quote_arg(bad_waiver.string()) + redir)
-                  .c_str())) == 1);
-  REQUIRE(extract_exit_code(std::system(
-              (exe + " check " + quote_arg(base_cbom.string()) + " --waiver " +
-               quote_arg(bad_date_waiver.string()) + redir)
-                  .c_str())) == 1);
+  REQUIRE(run_command(exe + " check " + quote_arg(base_cbom.string()) + " --waiver " +
+                      quote_arg(bad_waiver.string()) + redir) == 1);
+  REQUIRE(run_command(exe + " check " + quote_arg(base_cbom.string()) + " --waiver " +
+                      quote_arg(bad_date_waiver.string()) + redir) == 1);
 
   // 4. `diff` identical baseline vs baseline exits 0 even with --fail-on-broken & --fail-on-quantum-vulnerable
-  REQUIRE(extract_exit_code(std::system(
-              (exe + " diff " + quote_arg(base_cbom.string()) + " " +
-               quote_arg(base_cbom.string()) + " --fail-on-broken --fail-on-quantum-vulnerable" +
-               redir)
-                  .c_str())) == 0);
+  REQUIRE(run_command(exe + " diff " + quote_arg(base_cbom.string()) + " " +
+                      quote_arg(base_cbom.string()) + " --fail-on-broken --fail-on-quantum-vulnerable" +
+                      redir) == 0);
 
   // 5. `diff` baseline vs new_cbom (different artifact path & newly introduced SHA-1):
   //    --fail-on-broken -> exit 2; --fail-on-quantum-vulnerable -> exit 3
-  REQUIRE(extract_exit_code(std::system(
-              (exe + " diff " + quote_arg(base_cbom.string()) + " " +
-               quote_arg(new_cbom.string()) + " --fail-on-broken --sarif " +
-               quote_arg(diff_sarif.string()) + redir)
-                  .c_str())) == 2);
+  REQUIRE(run_command(exe + " diff " + quote_arg(base_cbom.string()) + " " +
+                      quote_arg(new_cbom.string()) + " --fail-on-broken --sarif " +
+                      quote_arg(diff_sarif.string()) + redir) == 2);
   REQUIRE(std::filesystem::exists(diff_sarif));
-  REQUIRE(extract_exit_code(std::system(
-              (exe + " diff " + quote_arg(base_cbom.string()) + " " +
-               quote_arg(new_cbom.string()) + " --fail-on-quantum-vulnerable" + redir)
-                  .c_str())) == 3);
+  REQUIRE(run_command(exe + " diff " + quote_arg(base_cbom.string()) + " " +
+                      quote_arg(new_cbom.string()) + " --fail-on-quantum-vulnerable" + redir) == 3);
 
   // 6. Repeatable `--waiver` on `diff` + `--baseline` on `scan`:
   //    Combine broken_only_waiver + active_waiver -> all findings waived -> exit 0
-  REQUIRE(extract_exit_code(std::system(
-              (exe + " diff " + quote_arg(base_cbom.string()) + " " +
-               quote_arg(new_cbom.string()) + " --waiver " +
-               quote_arg(active_waiver.string()) + " --waiver " +
-               quote_arg(broken_only_waiver.string()) +
-               " --fail-on-broken --fail-on-quantum-vulnerable" + redir)
-                  .c_str())) == 0);
+  REQUIRE(run_command(exe + " diff " + quote_arg(base_cbom.string()) + " " +
+                      quote_arg(new_cbom.string()) + " --waiver " +
+                      quote_arg(active_waiver.string()) + " --waiver " +
+                      quote_arg(broken_only_waiver.string()) +
+                      " --fail-on-broken --fail-on-quantum-vulnerable" + redir) == 0);
 
-  REQUIRE(extract_exit_code(std::system(
-              (exe + " scan " + quote_arg(base_bin.string()) + " --raw --baseline " +
-               quote_arg(base_cbom.string()) +
-               " --fail-on-broken --fail-on-quantum-vulnerable --format summary --quiet" + redir)
-                  .c_str())) == 0);
+  REQUIRE(run_command(exe + " scan " + quote_arg(base_bin.string()) + " --raw --baseline " +
+                      quote_arg(base_cbom.string()) +
+                      " --fail-on-broken --fail-on-quantum-vulnerable --format summary --quiet" +
+                      redir) == 0);
 
   std::filesystem::remove_all(tmp);
 }

@@ -1,5 +1,7 @@
 #include <catch2/catch.hpp>
 
+#include "cli_test_utils.hpp"
+
 #include "bin_cbom/cbom/cbom_builder.hpp"
 #include "bin_cbom/cbom/cyclonedx_writer.hpp"
 #include "bin_cbom/cbom/policy_engine.hpp"
@@ -11,36 +13,13 @@
 #include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
-#ifndef _WIN32
-#include <sys/wait.h>
-#endif
 #include <unordered_set>
 
 using namespace bin_cbom;
 
-namespace {
-
-int extract_exit_code(int rc) {
-#ifdef _WIN32
-  return rc;
-#else
-  return WIFEXITED(rc) ? WEXITSTATUS(rc) : -1;
-#endif
-}
-
-std::string quote_arg(const std::string& s) {
-  return "\"" + s + "\"";
-}
-
-const char* null_redirect() {
-#ifdef _WIN32
-  return " >NUL 2>&1";
-#else
-  return " >/dev/null 2>&1";
-#endif
-}
-
-}  // namespace
+using cli_test::null_redirect;
+using cli_test::quote_arg;
+using cli_test::run_command;
 
 TEST_CASE("CbomBuilder and CycloneDxWriter emit valid 1.6 and 1.7 CBOM JSON", "[cbom][cyclonedx]") {
   TargetScanReport rep;
@@ -121,7 +100,7 @@ TEST_CASE("CbomBuilder and CycloneDxWriter emit valid 1.6 and 1.7 CBOM JSON", "[
 
   auto find_comp = [](const nlohmann::json& j, std::string_view name) -> nlohmann::json {
     for (const auto& c : j["components"]) {
-      if (c["name"] == name) return c;
+      if (c.value("name", "") == name) return c;
     }
     return {};
   };
@@ -170,35 +149,37 @@ TEST_CASE("CBOMx CLI scans firmware/binary and enforces policy exit codes", "[cl
   const std::string exe = BIN_CBOM_EXE_PATH;
   const std::string scan_cmd = quote_arg(exe) + " scan " + quote_arg(blob_path.string()) +
                                " --spec 1.7 -o " + quote_arg(cbom_path.string()) + " --quiet";
-  REQUIRE(extract_exit_code(std::system(scan_cmd.c_str())) == 0);
+  REQUIRE(run_command(scan_cmd) == 0);
   REQUIRE(std::filesystem::exists(cbom_path));
 
-  std::ifstream cf(cbom_path);
-  const auto j = nlohmann::json::parse(cf);
-  REQUIRE(j["specVersion"] == "1.7");
-  REQUIRE(j["components"].size() == 4);  // 1 firmware artifact + 3 crypto assets
+  {
+    std::ifstream cf(cbom_path);
+    const auto j = nlohmann::json::parse(cf);
+    REQUIRE(j["specVersion"] == "1.7");
+    REQUIRE(j["components"].size() == 4);  // 1 firmware artifact + 3 crypto assets
+  }
 
   // Check exit code 2 for --fail-on-broken
   const std::string check_broken =
       quote_arg(exe) + " check " + quote_arg(cbom_path.string()) + " --fail-on-broken" +
       null_redirect();
-  const int rc_broken = std::system(check_broken.c_str());
-  REQUIRE(extract_exit_code(rc_broken) == 0);
-  REQUIRE(extract_exit_code(std::system((quote_arg(exe) + " check " + quote_arg(cbom_path.string()) +
-      " --include-identifier-references --fail-on-broken" + null_redirect()).c_str())) == 2);
-  REQUIRE(extract_exit_code(std::system((quote_arg(exe) + " check " + quote_arg(cbom_path.string()) +
-      " --policy-evidence encoded-identifier --fail-on-broken" + null_redirect()).c_str())) == 2);
-  REQUIRE(extract_exit_code(std::system((quote_arg(exe) + " check " + quote_arg(cbom_path.string()) +
-      " --policy-evidence defined-symbol --fail-on-broken" + null_redirect()).c_str())) == 0);
+  REQUIRE(run_command(check_broken) == 0);
+  REQUIRE(run_command(quote_arg(exe) + " check " + quote_arg(cbom_path.string()) +
+                      " --include-identifier-references --fail-on-broken" + null_redirect()) == 2);
+  REQUIRE(run_command(quote_arg(exe) + " check " + quote_arg(cbom_path.string()) +
+                      " --policy-evidence encoded-identifier --fail-on-broken" +
+                      null_redirect()) == 2);
+  REQUIRE(run_command(quote_arg(exe) + " check " + quote_arg(cbom_path.string()) +
+                      " --policy-evidence defined-symbol --fail-on-broken" + null_redirect()) == 0);
 
   // An identifier-only RSA hit gates only when explicitly enabled.
   const std::string check_qv =
       quote_arg(exe) + " check " + quote_arg(cbom_path.string()) +
       " --fail-on-quantum-vulnerable" + null_redirect();
-  const int rc_qv = std::system(check_qv.c_str());
-  REQUIRE(extract_exit_code(rc_qv) == 0);
-  REQUIRE(extract_exit_code(std::system((quote_arg(exe) + " check " + quote_arg(cbom_path.string()) +
-      " --include-identifier-references --fail-on-quantum-vulnerable" + null_redirect()).c_str())) == 3);
+  REQUIRE(run_command(check_qv) == 0);
+  REQUIRE(run_command(quote_arg(exe) + " check " + quote_arg(cbom_path.string()) +
+                      " --include-identifier-references --fail-on-quantum-vulnerable" +
+                      null_redirect()) == 3);
 
   std::filesystem::remove_all(tmp);
 }
@@ -561,8 +542,7 @@ TEST_CASE("CBOMx CLI defaults to 1.7, supports 2.0, SARIF, cert/key gating, and 
   const std::string cmd_default = quote_arg(exe) + " scan " + quote_arg(pem_path.string()) +
                                   " --raw -o " + quote_arg(default_cbom.string()) + " --sarif " +
                                   quote_arg(sarif_path.string()) + " --fail-on-broken --quiet";
-  const int rc_key = std::system(cmd_default.c_str());
-  REQUIRE(extract_exit_code(rc_key) == 2);
+  REQUIRE(run_command(cmd_default) == 2);
 
   {
     std::ifstream cf(default_cbom);
@@ -577,7 +557,7 @@ TEST_CASE("CBOMx CLI defaults to 1.7, supports 2.0, SARIF, cert/key gating, and 
   // --spec 2.0 and --format sarif
   const std::string cmd_20 = quote_arg(exe) + " scan " + quote_arg(pem_path.string()) +
                              " --raw --spec 2.0 -o " + quote_arg(v20_cbom.string()) + " --quiet";
-  REQUIRE(extract_exit_code(std::system(cmd_20.c_str())) == 0);
+  REQUIRE(run_command(cmd_20) == 0);
   {
     std::ifstream cf(v20_cbom);
     const auto j = nlohmann::json::parse(cf);
@@ -587,7 +567,7 @@ TEST_CASE("CBOMx CLI defaults to 1.7, supports 2.0, SARIF, cert/key gating, and 
   const std::string cmd_sarif_fmt = quote_arg(exe) + " scan " + quote_arg(pem_path.string()) +
                                     " --raw --format sarif -o " +
                                     quote_arg(sarif_fmt_path.string()) + " --quiet";
-  REQUIRE(extract_exit_code(std::system(cmd_sarif_fmt.c_str())) == 0);
+  REQUIRE(run_command(cmd_sarif_fmt) == 0);
   {
     std::ifstream sf(sarif_fmt_path);
     const auto s = nlohmann::json::parse(sf);
@@ -598,8 +578,7 @@ TEST_CASE("CBOMx CLI defaults to 1.7, supports 2.0, SARIF, cert/key gating, and 
   // Missing value for --policy in `check` must return exit 1
   const std::string cmd_missing_pol =
       quote_arg(exe) + " check " + quote_arg(default_cbom.string()) + " --policy" + null_redirect();
-  const int rc_missing = std::system(cmd_missing_pol.c_str());
-  REQUIRE(extract_exit_code(rc_missing) == 1);
+  REQUIRE(run_command(cmd_missing_pol) == 1);
 
   // External RSA-2048 cert CBOM triggers exit 3 on --fail-on-quantum-vulnerable
   {
@@ -623,8 +602,7 @@ TEST_CASE("CBOMx CLI defaults to 1.7, supports 2.0, SARIF, cert/key gating, and 
   }
   const std::string cmd_cert_qv = quote_arg(exe) + " check " + quote_arg(rsa_cert_cbom.string()) +
                                   " --fail-on-quantum-vulnerable" + null_redirect();
-  const int rc_cert_qv = std::system(cmd_cert_qv.c_str());
-  REQUIRE(extract_exit_code(rc_cert_qv) == 3);
+  REQUIRE(run_command(cmd_cert_qv) == 3);
 
   std::filesystem::remove_all(tmp);
 }
@@ -726,7 +704,7 @@ TEST_CASE("Every catalog entry serializes to both stable CycloneDX versions", "[
 }
 
 TEST_CASE("CLI fails closed for unsupported targets and invalid CBOM inputs", "[cli][coverage]") {
-  const auto dir = std::filesystem::temp_directory_path() / "cbomx_coverage";
+  const auto dir = std::filesystem::temp_directory_path() / "cbomx coverage";
   std::filesystem::remove_all(dir);
   std::filesystem::create_directories(dir);
   const auto unrecognized = dir / "notes.txt";
@@ -738,7 +716,7 @@ TEST_CASE("CLI fails closed for unsupported targets and invalid CBOM inputs", "[
   std::ofstream(invalid) << "{}";
   const std::string exe = quote_arg(BIN_CBOM_EXE_PATH);
   const auto run = [&](const std::string& args) {
-    return extract_exit_code(std::system((exe + " " + args + null_redirect()).c_str()));
+    return run_command(exe + " " + args + null_redirect());
   };
   REQUIRE(run("check " + quote_arg(invalid.string()) + " --policy none") == 5);
   REQUIRE(run("scan " + quote_arg(unrecognized.string()) + " --fail-on-unsupported") == 4);

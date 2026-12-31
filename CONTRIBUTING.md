@@ -17,7 +17,7 @@ Thank you for your interest in contributing to `cbomx`! Contributions of bug fix
   - `Catch2` (`v2.13+`; fetched automatically via CMake if not installed locally)
 
 ### Optional Validation Tooling
-- `python3` with `jsonschema`, `referencing`, and `PyYAML` for validating generated CycloneDX `1.6` / `1.7` outputs (`scripts/validate_cbom.py`) and GitHub workflow/template YAML files.
+- `python3` with `jsonschema>=4.18`, `referencing`, and `PyYAML` for validating generated CycloneDX `1.6` / `1.7` outputs (`scripts/validate_cbom.py`) and GitHub workflow/template YAML files.
 
 ## Building and Testing Locally
 

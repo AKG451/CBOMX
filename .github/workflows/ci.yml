@@ -31,7 +31,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build nlohmann-json3-dev \
             zlib1g-dev libzstd-dev liblzma-dev catch2 python3-pip
-          python3 -m pip install --no-cache-dir jsonschema referencing pyyaml rfc3339-validator
+          python3 -m pip install --no-cache-dir 'jsonschema>=4.18' referencing pyyaml rfc3339-validator
 
       - name: Configure
         env:
@@ -100,16 +100,17 @@ jobs:
           python3 scripts/validate_cbom.py --spec 1.7 /tmp/cbom-self-1.7.json /tmp/cbom-rich-1.7.json /tmp/catalog-1.7.json /tmp/action.cbom.json examples/sha1-demo-1.7.cbom.json
 
       - name: Gate Linux OpenSSL detection fixtures
+        id: openssl-detection
         if: matrix.compiler == 'g++' && matrix.sanitizers == 'OFF'
         run: |
           sudo apt-get install -y libssl-dev gcc-11 clang-14 llvm-14-dev
           python3 scripts/benchmark_detection.py --cc gcc-11 --cc clang-14 --lto --require-perfect > /tmp/detection.json
       - uses: actions/upload-artifact@v4
-        if: always() && matrix.compiler == 'g++' && matrix.sanitizers == 'OFF'
+        if: always() && (steps.openssl-detection.outcome == 'success' || steps.openssl-detection.outcome == 'failure')
         with:
           name: detection-matrix
           path: /tmp/detection.json
-          if-no-files-found: error
+          if-no-files-found: warn
 
   pqc:
     name: liboqs detection fixtures
@@ -196,7 +197,8 @@ jobs:
           source = 'head "https://github.com/AKG451/CBOMX.git", branch: "main"'
           contents = formula.read_text()
           assert source in contents
-          formula.write_text(contents.replace(source, f'head {json.dumps(checkout)}, branch: "cbomx-formula-ci"'))
+          local_head = f'head {json.dumps(checkout)}, using: :git, branch: "cbomx-formula-ci"'
+          formula.write_text(contents.replace(source, local_head))
           PY
           brew install --HEAD cbomx/ci/cbomx
           brew test --HEAD cbomx/ci/cbomx
