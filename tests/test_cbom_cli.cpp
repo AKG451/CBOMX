@@ -121,7 +121,7 @@ TEST_CASE("CbomBuilder and CycloneDxWriter emit valid 1.6 and 1.7 CBOM JSON", "[
 
   auto find_comp = [](const nlohmann::json& j, std::string_view name) -> nlohmann::json {
     for (const auto& c : j["components"]) {
-      if (c["name"] == name) return c;
+      if (c.value("name", "") == name) return c;
     }
     return {};
   };

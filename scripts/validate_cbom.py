@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import inspect
 import json
 import os
 import re
@@ -207,6 +208,9 @@ def validate_strict(
         return 1
 
     validator_cls = jsonschema.validators.validator_for(root_schema)
+    if "registry" not in inspect.signature(validator_cls).parameters:
+        print("error: schema validation requires jsonschema >= 4.18", file=sys.stderr)
+        return 1
     validator_cls.check_schema(root_schema)
     validator = validator_cls(
         root_schema,
