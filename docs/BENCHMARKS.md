@@ -12,6 +12,14 @@ The matrix checks SHA-1 in programs linked dynamically or statically to OpenSSL.
 
 Precision and recall describe only the listed fixture and algorithm pairs. Statically linked libcrypto may pull in other implementations through its provider code. Only SHA-1 is scored in those positive fixtures. To fail on any miss or false positive on a known toolchain, add `--require-perfect`.
 
+Install the mbedTLS development package (`libmbedtls-dev` on Ubuntu) to add the [mbedTLS SHA-256 fixture](../tests/fixtures/mbedtls_sha256.c).
+
+```sh
+python3 scripts/benchmark_detection.py --cc gcc --cc clang --lto --mbedtls --require-perfect
+```
+
+This fixture links to shared `libmbedcrypto` and hashes an empty message. Each variant must report SHA-256 with `external-dependency` evidence before and after stripping. The JSON rows record the expected evidence alongside the expected and observed asset IDs.
+
 The compiler matrix uses the installed OpenSSL libraries. To include real ML-KEM, ML-DSA, and SLH-DSA artifacts, build the tagged [liboqs 0.16.0](https://github.com/open-quantum-safe/liboqs/releases/tag/0.16.0) source and pass the resulting static archive to the benchmark.
 
 ```sh
@@ -35,3 +43,12 @@ The published matrix should expand to more libraries, architectures and compiler
 On Ubuntu 22.04 x86-64, GCC 11.4 and Clang 14 exercised 48 executable variants using OpenSSL 3.0.2. A liboqs 0.16.0 static archive supplied three additional PQC checks as one artifact. The 49 artifact cases yielded 27 true-positive detections, zero false positives, and zero false negatives on the selected algorithm pairs.
 
 A static Linux Release build scanned a 500 MiB zero-filled firmware fixture in 3.47 seconds with 517,888 KiB peak RSS on an AMD Ryzen 7 7840HS host with 16 logical CPUs. This is one local run on a synthetic input.
+
+## Windows PE fixture
+
+A Windows build with `BIN_CBOM_BUILD_TESTS=ON` compiles the [CNG PBKDF2 fixture](../tests/fixtures/windows_cng_pbkdf2.cpp) with the project compiler and links it to `bcrypt`. CTest runs the program and checks that scanning its PE executable reports `PBKDF2` from the `BCryptDeriveKeyPBKDF2` import as `external-dependency` evidence.
+
+```powershell
+cmake --build build --config RelWithDebInfo
+ctest --test-dir build -C RelWithDebInfo --output-on-failure
+```

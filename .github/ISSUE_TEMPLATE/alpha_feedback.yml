@@ -1,0 +1,51 @@
+name: Alpha feedback
+description: Share an installation or scan result from a CBOMx prerelease
+title: "[Alpha feedback] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Try the [CBOMx alpha](https://github.com/AKG451/CBOMX/releases/tag/v0.1.0-alpha.1) on an artifact you ship or maintain. Reports of successful installs and scans are welcome.
+
+        Redact private paths, credentials, and nonpublic artifact details from your report.
+  - type: input
+    id: version
+    attributes:
+      label: CBOMx version
+      description: Output of `cbomx --version`
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: OS and architecture
+      placeholder: Windows 11 x86-64, macOS 15 arm64, or Ubuntu 24.04 x86-64
+    validations:
+      required: true
+  - type: input
+    id: installation
+    attributes:
+      label: Installation method
+      description: Name the release archive, package manager, Action version, or source revision you used.
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Artifact type and command
+      description: Name the artifact type and share the exact flags with paths redacted. If installation failed, share the install command you ran.
+      placeholder: 'ELF executable — cbomx scan ./my-app --strict --format summary'
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Result and expectations
+      description: Include the exit code and scan coverage if available. For a missing or unexpected finding, explain what you expected and how you checked it.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Output or reproduction
+      description: Share a redacted output excerpt or a public source and build recipe if available.

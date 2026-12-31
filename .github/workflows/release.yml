@@ -109,11 +109,12 @@ jobs:
           fi
           test "$(./build/cbomx --version)" = "cbomx ${{ needs.metadata.outputs.version }}"
 
-      - name: Install macOS dependencies
+      - name: Install macOS libraries
         if: matrix.platform == 'macos'
-        run: |
-          brew update
-          brew install cmake ninja nlohmann-json zlib zstd xz
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_UPGRADE: '1'
+        run: brew install nlohmann-json zlib zstd xz
 
       - name: Configure and build (macOS static deps)
         if: matrix.platform == 'macos'
