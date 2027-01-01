@@ -12,8 +12,10 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <nlohmann/json.hpp>
 #include <unordered_set>
+#include <vector>
 
 using namespace bin_cbom;
 
@@ -123,6 +125,38 @@ TEST_CASE("CbomBuilder and CycloneDxWriter emit valid 1.6 and 1.7 CBOM JSON", "[
   REQUIRE_FALSE(kem.contains("cryptoFunctions"));
   REQUIRE(policy.quantum_vulnerable_assets == 1);  // RSA
   REQUIRE(policy.violations.size() == 2);          // EO14412 + RBI-QSAFE for RSA
+}
+
+TEST_CASE("Scan help succeeds without opening a target", "[cli][help]") {
+  const auto dir = std::filesystem::temp_directory_path() / "cbomx scan help";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+
+  const auto help_path = dir / "help.txt";
+  const auto cbom_path = dir / "inventory.cbom.json";
+  const auto missing_target = quote_arg((dir / "missing-target").string());
+  const auto scan_cmd = quote_arg(BIN_CBOM_EXE_PATH) + " scan ";
+  const std::vector<std::string> help_args = {
+      "--help",
+      missing_target + " --help",
+      "--strict --help",
+      "--output " + quote_arg(cbom_path.string()) + " -h",
+  };
+
+  for (const auto& args : help_args) {
+    CAPTURE(args);
+    REQUIRE(run_command(scan_cmd + args + " > " + quote_arg(help_path.string())) == 0);
+    std::ifstream help_file(help_path);
+    REQUIRE(help_file);
+    const std::string output{std::istreambuf_iterator<char>{help_file},
+                             std::istreambuf_iterator<char>{}};
+    REQUIRE(output.find("Usage: cbomx scan <target> [options]") != std::string::npos);
+    REQUIRE(output.find("Scan Options:") != std::string::npos);
+    REQUIRE(output.find("--strict") != std::string::npos);
+    REQUIRE_FALSE(std::filesystem::exists(cbom_path));
+  }
+
+  std::filesystem::remove_all(dir);
 }
 
 TEST_CASE("CBOMx CLI scans firmware/binary and enforces policy exit codes", "[cli][e2e]") {

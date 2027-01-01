@@ -22,19 +22,8 @@ namespace {
 
 using namespace bin_cbom;
 
-void print_usage() {
-  std::cout <<
-      R"(cbomx v)" BIN_CBOM_VERSION R"( - Open-Source Binary, Container & Firmware CBOM Generator
-
-Usage:
-  cbomx scan <target> [options]                    Scan binary, directory, Docker/OCI tar, or firmware blob
-  cbomx check <cbom.json> [options]                Evaluate an existing CycloneDX CBOM against PQC policies
-  cbomx diff <baseline.cbom.json> <current.cbom.json> [options]
-                                                      Gate newly introduced/unwaived findings against a baseline CBOM
-  cbomx catalog [--json]                           List supported cryptographic algorithms, OIDs & PQ levels
-  cbomx version                                    Show version information
-
-Scan Options:
+constexpr std::string_view scan_options_help = R"(Scan Options:
+  -h, --help                       Show scan usage and options
   -o, --output <file>              Write primary output (CBOM or SARIF) to file (default: stdout)
   --spec <1.6|1.7|2.0>             CycloneDX specification version (default: 1.7; 2.0 is preview)
   --format <cyclonedx|summary|both|sarif> Output format (default: cyclonedx)
@@ -56,7 +45,21 @@ Scan Options:
   --fail-on-broken                 Exit 2 if deprecated/broken crypto or embedded private key found
   --fail-on-quantum-vulnerable     Exit 3 if Shor-vulnerable asymmetric crypto found
   -q, --quiet                      Suppress informational stderr logs
+)";
 
+void print_usage() {
+  std::cout <<
+      R"(cbomx v)" BIN_CBOM_VERSION R"( - Open-Source Binary, Container & Firmware CBOM Generator
+
+Usage:
+  cbomx scan <target> [options]                    Scan binary, directory, Docker/OCI tar, or firmware blob
+  cbomx check <cbom.json> [options]                Evaluate an existing CycloneDX CBOM against PQC policies
+  cbomx diff <baseline.cbom.json> <current.cbom.json> [options]
+                                                      Gate newly introduced/unwaived findings against a baseline CBOM
+  cbomx catalog [--json]                           List supported cryptographic algorithms, OIDs & PQ levels
+  cbomx version                                    Show version information
+
+)" << scan_options_help << R"(
 Check Options:
   --policy <none|eo-14412|rbi-qsafe|all> Policy profile (default: all)
   --waiver <file>                  Apply JSON waiver/suppression file (repeatable)
@@ -256,6 +259,11 @@ int cmd_scan(const std::vector<std::string_view>& args) {
 
   for (size_t i = 0; i < args.size(); ++i) {
     const std::string_view a = args[i];
+    if (a == "--help" || a == "-h") {
+      std::cout << "Usage: cbomx scan <target> [options]\n\n" << scan_options_help;
+      return 0;
+    }
+
     auto need_val = [&](std::string_view flag) -> std::string_view {
       if (i + 1 >= args.size()) {
         throw std::invalid_argument("Missing value for " + std::string(flag));
