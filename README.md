@@ -7,6 +7,8 @@
 
 Discover cryptography in the software you ship. CBOMx is a C++20 CLI that inspects ELF, PE, Mach-O, static libraries, Docker and OCI image archives, and embedded firmware. It generates CycloneDX CBOMs and SARIF reports and can gate builds on deprecated or quantum-vulnerable cryptography.
 
+Visit the [CBOMx website](https://node451.github.io/CBOMx-Website/) for downloads, detection coverage, and CI examples.
+
 CycloneDX 1.7 is the default. CI validates 1.6 and 1.7 against pinned official schemas. The 2.0 serializer is an experimental preview.
 
 ## Get started in 60 seconds
