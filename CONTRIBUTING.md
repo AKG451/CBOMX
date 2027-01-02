@@ -2,6 +2,25 @@
 
 Thank you for your interest in contributing to `cbomx`! Contributions of bug fixes, parser improvements, cryptographic signatures/OIDs, policy rules, documentation, and tests are welcome.
 
+## Find a first contribution
+
+- [Test a published release](https://github.com/node451/CBOMX/releases) on a platform you use. In an [release feedback issue](https://github.com/node451/CBOMX/issues/new?template=alpha_feedback.yml), include the exact version, OS and architecture, checksum result, command, exit code, and scan coverage.
+- [Try the OpenSSL walkthrough](docs/DEMO.md) or the [advisory CI workflow](docs/CI_QUICKSTART.md) and report where setup or interpretation could be clearer.
+- Look for [good first issues](https://github.com/node451/CBOMX/labels/good%20first%20issue) or add a source-built fixture to the [detection matrix](docs/BENCHMARKS.md).
+
+For a detection report, include the artifact's version and build flags when available. Share the expected asset and the evidence that supports it, such as a public import or the source of a fixture. Use public artifacts, redacted reports, or small fixtures you can share. Report vulnerabilities privately via the [security policy](SECURITY.md).
+
+## Submit a pull request
+
+1. Fork the repository and start a branch from current `main`.
+2. Make a focused change. Include a regression test for a bug fix and update examples when CLI behavior changes.
+3. Sign off each commit with `git commit -s` under the [Developer Certificate of Origin](https://developercertificate.org/).
+4. Open a pull request against `main`. Describe how to reproduce the behavior, link the relevant issue, and list the checks you ran.
+
+For new detection fixtures, include the source and exact build command. Record where the expected evidence comes from and add a negative control when a pattern could match unrelated data. Keep algorithm identifiers, imported dependencies, and implementation evidence distinct.
+
+For workflow changes, run `actionlint .github/workflows/*.yml examples/github-actions/*.yml` if you have actionlint installed.
+
 ## Development Prerequisites
 
 ### Core Build Requirements

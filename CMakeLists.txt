@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-set(CBOMX_VERSION "0.1.0-alpha.1")
+set(CBOMX_VERSION "0.1.0")
 string(REGEX MATCH "^[0-9]+[.][0-9]+[.][0-9]+" CBOMX_CORE_VERSION "${CBOMX_VERSION}")
 project(cbomx
   VERSION ${CBOMX_CORE_VERSION}

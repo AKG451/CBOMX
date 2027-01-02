@@ -353,14 +353,14 @@ nlohmann::json build_sarif_from_lookup(
 
   nlohmann::json sarif = {
       {"$schema",
-       "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-2.1.0.json"},
+       "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json"},
       {"version", "2.1.0"},
       {"runs",
        nlohmann::json::array({{{"tool",
                                 {{"driver",
                                   {{"name", "cbomx"},
                                    {"version", BIN_CBOM_VERSION},
-                                   {"informationUri", "https://github.com/cbomx/cbomx"},
+                                   {"informationUri", "https://github.com/node451/CBOMX"},
                                    {"rules", std::move(rules)}}}}},
                                {"results", std::move(results)}}})},
   };

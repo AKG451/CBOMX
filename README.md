@@ -1,9 +1,9 @@
 # <img src="docs/assets/cbomx-logo.png" width="48" height="48" alt=""> CBOMx
 
-[![CI](https://github.com/AKG451/CBOMX/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AKG451/CBOMX/actions/workflows/ci.yml)
+[![CI](https://github.com/node451/CBOMX/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/node451/CBOMX/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
-[![Releases](https://img.shields.io/badge/release-v0.1.0--alpha.1-blue)](https://github.com/AKG451/CBOMX/releases)
-[![Platform targets](https://img.shields.io/badge/targets-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](https://github.com/AKG451/CBOMX/releases)
+[![Releases](https://img.shields.io/badge/release-v0.1.0-blue)](https://github.com/node451/CBOMX/releases)
+[![Platform targets](https://img.shields.io/badge/targets-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)](https://github.com/node451/CBOMX/releases)
 
 Discover cryptography in the software you ship. CBOMx is a C++20 CLI that inspects ELF, PE, Mach-O, static libraries, Docker and OCI image archives, and embedded firmware. It generates CycloneDX CBOMs and SARIF reports and can gate builds on deprecated or quantum-vulnerable cryptography.
 
@@ -13,30 +13,23 @@ CycloneDX 1.7 is the default. CI validates 1.6 and 1.7 against pinned official s
 
 ## Get started in 60 seconds
 
-Download the archive for your OS and architecture from [GitHub Releases](https://github.com/AKG451/CBOMX/releases), verify it against `SHA256SUMS`, and extract it into a directory.
+Download the archive for your OS and architecture from [GitHub Releases](https://github.com/node451/CBOMX/releases), verify it against `SHA256SUMS`, and extract it into a directory.
 
 ```sh
-./cbomx scan ./my-app --strict --format both -o inventory.cbom.json
-./cbomx check inventory.cbom.json --fail-on-broken
+./cbomx scan ./my-app --format both -o inventory.cbom.json --sarif findings.sarif
 ```
 
 On Windows, run `.\cbomx.exe` and point it at your executable or artifact directory. Use `--format summary` for terminal output and `--format cyclonedx` for JSON on stdout.
 
-The SHA-1 demo produces a report like this.
+Review the scan coverage and policy findings before enabling a blocking check. Use `cbomx scan --help` to see the options.
 
-```text
-Target            : sha1-demo (application)
-Scan Coverage     : complete
-Policy Gated      : quantum-vulnerable: 0, deprecated/broken: 1, embedded-private-keys: 0
+Try the [OpenSSL inventory demo](docs/DEMO.md) to trace findings for AES, hashes, PBKDF2, RSA, and TLS back to a shipped binary. The guide includes real [CBOM](examples/openssl-inventory.cbom.json) and [SARIF](examples/openssl-inventory.sarif) reports plus certificate and post-quantum examples.
 
-  - SHA-1 [algorithm] OID=1.3.14.3.2.26 (deprecated-broken, NIST-PQ=0) x1
-```
-
-Download the [CycloneDX 1.7 sample](examples/sha1-demo-1.7.cbom.json), the [CycloneDX 1.6 sample](examples/sha1-demo-1.6.cbom.json), or the [SARIF sample](examples/sha1-demo.sarif). The [fixture source](examples/sha1_demo.c) calls OpenSSL's SHA-1 API so the default policy has a known finding to report.
+Use the [GitHub Actions quickstart](docs/CI_QUICKSTART.md) to collect reports for a release binary or container archive before enabling policy gates.
 
 [Coverage and limitations](LIMITATIONS.md) and [roadmap](ROADMAP.md).
 
-If you try the alpha, [share your installation or scan result](https://github.com/AKG451/CBOMX/issues/new?template=alpha_feedback.yml).
+If you try CBOMx, [share your installation or scan result](https://github.com/node451/CBOMX/issues/new?template=alpha_feedback.yml).
 
 ---
 
@@ -74,8 +67,8 @@ CBOMx inspects prebuilt libraries, stripped binaries, container layers, and firm
 The Homebrew tap builds the development version from source.
 
 ```sh
-brew tap akg451/cbomx https://github.com/AKG451/CBOMX
-brew install --HEAD akg451/cbomx/cbomx
+brew tap node451/cbomx https://github.com/node451/CBOMX
+brew install --HEAD node451/cbomx/cbomx
 ```
 
 See the [Homebrew tap documentation](https://docs.brew.sh/Taps) for the fully qualified install syntax.
@@ -147,22 +140,11 @@ Exit codes
 - `4` means a coverage gate detected partial or unsupported inspection.
 - `5` means an input CBOM is malformed or lacks the structure required by the policy engine.
 
-### 5. Drop-In GitHub Action
-```yaml
-- uses: AKG451/CBOMX@v0.1.0-alpha.1
-  with:
-    target: ./build/my-app
-    spec: '1.7'
-    policy: 'all'
-    output: 'cbom.json'
-    sarif: 'cbom.sarif'
-    fail-on-broken: 'true'
+### 5. GitHub Actions
 
-- uses: github/codeql-action/upload-sarif@v3
-  if: always()
-  with:
-    sarif_file: cbom.sarif
-```
+Start with the [advisory workflow](examples/github-actions/crypto-inventory.yml)
+using `node451/CBOMX@v0.1.0`. It uploads CycloneDX and SARIF reports for review.
+The [CI quickstart](docs/CI_QUICKSTART.md) shows where to set the artifact path and enable policy gates.
 
 The Action enables strict coverage by default. Exact release tags install the matching binary after verifying its SHA-256 checksum. On Linux and macOS, a local checkout (`uses: ./`) or an untagged ref builds from source. Set `release-version` to use a published release with a branch or major-version ref.
 
@@ -174,6 +156,7 @@ The Action enables strict coverage by default. Exact release tags install the ma
 ---
 
 ## Documentation
+- [Contributing and reporting results](CONTRIBUTING.md)
 - [Detection coverage and limitations](docs/DETECTION_COVERAGE.md)
 - [Reproducing benchmarks](docs/BENCHMARKS.md)
 - [Architecture Overview](docs/ARCHITECTURE.md)

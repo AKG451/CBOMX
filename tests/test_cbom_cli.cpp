@@ -543,9 +543,12 @@ TEST_CASE("PolicyEngine gates private keys, weak/RSA-2048 certs, weak protocols,
   // 6. SARIF 2.1.0 output
   const auto sarif = PolicyEngine::to_sarif(rsa2048_cert_cbom, rsa2048_rep);
   REQUIRE(sarif["version"] == "2.1.0");
+  REQUIRE(sarif["$schema"] ==
+          "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json");
   REQUIRE(sarif["runs"].is_array());
   REQUIRE(sarif["runs"].size() == 1);
   REQUIRE(sarif["runs"][0]["tool"]["driver"]["name"] == "cbomx");
+  REQUIRE(sarif["runs"][0]["tool"]["driver"]["informationUri"] == "https://github.com/node451/CBOMX");
   REQUIRE(sarif["runs"][0]["results"].size() == rsa2048_rep.violations.size());
 }
 
