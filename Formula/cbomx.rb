@@ -1,8 +1,8 @@
 class Cbomx < Formula
   desc "Generate cryptographic bills of materials from binaries, containers, and firmware"
-  homepage "https://github.com/AKG451/CBOMX"
+  homepage "https://github.com/node451/CBOMX"
   license "Apache-2.0"
-  head "https://github.com/AKG451/CBOMX.git", branch: "main"
+  head "https://github.com/node451/CBOMX.git", branch: "main"
 
   depends_on "cmake" => :build
   depends_on "ninja" => :build

@@ -5,6 +5,33 @@ All notable changes to `cbomx` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0]
+
+First regular release, with reproducible artifact inventories and onboarding for CI.
+
+### Added
+
+- A reproducible [OpenSSL walkthrough](docs/DEMO.md) with CycloneDX and SARIF reports, independent symbol checks, and examples for certificates and liboqs.
+- An [advisory GitHub Actions workflow](docs/CI_QUICKSTART.md) for collecting and reviewing cryptography reports before enabling policy gates.
+- Contribution and agent guidance covering reproducible fixtures, review, and private security reporting.
+- Release smoke checks for scan help on freshly unpacked archives.
+
+### Changed
+
+- The repository is now hosted at [node451/CBOMX](https://github.com/node451/CBOMX). In calling workflows, update existing `uses: AKG451/CBOMX@…` entries to `uses: node451/CBOMX@…`.
+
+### Fixed
+
+- `cbomx scan --help` and `cbomx scan -h` show scan options and exit successfully.
+- SARIF reports link to the official OASIS schema and the CBOMx repository.
+- Intel macOS release builds use the runner's CMake and install only the required Homebrew libraries.
+
+### Verification
+
+- A local Linux x86-64 package passed the clean install smoke test and evaluated a CBOM produced by the published alpha.1 binary.
+- Independent clean-machine checks on Ubuntu x86-64 and Windows x86-64 covered alpha.1. Independent macOS package testing is requested.
+- The release workflow builds and smoke-tests packages for Linux x86-64 and ARM64, macOS Apple silicon and Intel, and Windows x86-64 before publishing.
+
 ## [0.1.0-alpha.1]
 
 First public alpha.
@@ -51,4 +78,5 @@ First public alpha.
   - Cross-platform CI matrix (`ubuntu-22.04`, `macos-15`, `windows-2022`) and automated tag-triggered static release pipeline (`linux-amd64`, `linux-arm64`, `darwin-arm64`, `darwin-amd64`, `windows-amd64`) publishing `SHA256SUMS`, keyless Sigstore Cosign signatures, SLSA build provenance, SBOM, and self-scanned CBOM.
   - Project documentation and governance templates (`README.md`, `docs/ARCHITECTURE.md`, `docs/COMPLIANCE_EO14412_RBI_QSAFE.md`, `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `CHANGELOG.md`, and `.github/` issue/PR templates).
 
-[0.1.0-alpha.1]: https://github.com/AKG451/CBOMX/releases/tag/v0.1.0-alpha.1
+[0.1.0-alpha.1]: https://github.com/node451/CBOMX/releases/tag/v0.1.0-alpha.1
+[0.1.0]: https://github.com/node451/CBOMX/releases/tag/v0.1.0

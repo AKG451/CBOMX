@@ -55,12 +55,18 @@ jobs:
           test -s /tmp/smoke.sarif
           python3 -c "import yaml; yaml.safe_load(open('.github/workflows/ci.yml')); d = yaml.safe_load(open('action.yml')); assert d['runs']['using'] == 'composite'"
 
-      - name: Exercise the local composite action
+      - name: Exercise the advisory CI example on OpenSSL
         if: matrix.compiler == 'g++' && matrix.sanitizers == 'OFF'
         uses: ./
         with:
-          target: ./build/cbomx
+          target: /usr/bin/openssl
+          spec: '1.7'
+          format: both
           output: /tmp/action.cbom.json
+          sarif: /tmp/action.sarif
+          strict: 'false'
+          fail-on-broken: 'false'
+          fail-on-quantum-vulnerable: 'false'
 
       - name: Validate CycloneDX 1.6 and 1.7 outputs against official schemas
         if: matrix.compiler == 'g++' && matrix.sanitizers == 'OFF'
@@ -97,7 +103,11 @@ jobs:
           ./build/cbomx scan /tmp/cbom-fixture --raw --spec 1.7 -o /tmp/cbom-rich-1.7.json --quiet
           CBOMX_SCHEMA_FIXTURES=/tmp ./build/bin_cbom_tests '[all-catalog]'
           python3 scripts/validate_cbom.py --spec 1.6 /tmp/cbom-self-1.6.json /tmp/cbom-rich-1.6.json /tmp/catalog-1.6.json examples/sha1-demo-1.6.cbom.json
-          python3 scripts/validate_cbom.py --spec 1.7 /tmp/cbom-self-1.7.json /tmp/cbom-rich-1.7.json /tmp/catalog-1.7.json /tmp/action.cbom.json examples/sha1-demo-1.7.cbom.json
+          test -s /tmp/action.sarif
+          python3 -m json.tool /tmp/action.sarif > /dev/null
+          python3 scripts/validate_cbom.py --spec 1.7 \
+            /tmp/cbom-self-1.7.json /tmp/cbom-rich-1.7.json /tmp/catalog-1.7.json /tmp/action.cbom.json \
+            examples/sha1-demo-1.7.cbom.json examples/openssl-inventory.cbom.json
 
       - name: Gate Linux OpenSSL and mbedTLS detection fixtures
         id: linux-detection
@@ -195,7 +205,7 @@ jobs:
 
           formula = Path(sys.argv[1])
           checkout = Path(os.environ["GITHUB_WORKSPACE"]).as_uri()
-          source = 'head "https://github.com/AKG451/CBOMX.git", branch: "main"'
+          source = 'head "https://github.com/node451/CBOMX.git", branch: "main"'
           contents = formula.read_text()
           assert source in contents
           local_head = f'head {json.dumps(checkout)}, using: :git, branch: "cbomx-formula-ci"'

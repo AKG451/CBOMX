@@ -19,7 +19,7 @@ Because `cbomx` parses untrusted binary executables, static archives, container 
 
 Report vulnerabilities privately using **GitHub Private Security Advisories**:
 
-- <https://github.com/AKG451/CBOMX/security/advisories/new>
+- <https://github.com/node451/CBOMX/security/advisories/new>
 
 ### Fallback Contact
 

@@ -1,0 +1,38 @@
+name: Release cryptography inventory
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inventory:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # For your repository, build your release artifact before the scan step.
+      # This example inventories the OpenSSL executable on the runner.
+      - name: Inventory the release artifact
+        id: inventory
+        uses: node451/CBOMX@v0.1.0
+        with:
+          target: /usr/bin/openssl
+          spec: '1.7'
+          format: both
+          output: release.cbom.json
+          sarif: release.sarif
+          strict: 'false'
+          fail-on-broken: 'false'
+          fail-on-quantum-vulnerable: 'false'
+
+      - name: Upload the CBOM and policy report
+        if: ${{ !cancelled() && steps.inventory.outputs.cbom-path != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-crypto-inventory
+          path: |
+            release.cbom.json
+            release.sarif
+          if-no-files-found: error

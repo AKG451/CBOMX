@@ -3,7 +3,7 @@
 | Milestone | Scope |
 | --- | --- |
 | `v0.1.0-alpha.1` | First public alpha with strict coverage reporting, verified Linux builds and documented limitations |
-| `v0.1.0` | Verified cross-platform distribution and repeatable installation and upgrade paths |
+| `v0.1.0` | Verified cross-platform distribution, repeatable installation and upgrades, an artifact walkthrough, and advisory CI |
 | `v0.2.0` | Clearer terminal reports, direct local container sources and configurable policies |
 | `v0.3.0` | A broader public detection corpus across libraries, compilers and architectures |
 | `v0.4.0` | Extended firmware support and bounded memory usage |

@@ -1,0 +1,268 @@
+{
+  "$schema": "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json",
+  "runs": [
+    {
+      "properties": {
+        "scanCoverage": "complete"
+      },
+      "results": [
+        {
+          "level": "warning",
+          "locations": [
+            {
+              "logicalLocations": [
+                {
+                  "kind": "function",
+                  "name": "PEM_write_bio_RSA_PUBKEY"
+                }
+              ],
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/bin/openssl"
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Shor-vulnerable classical asymmetric algorithm (RSA, nistQuantumSecurityLevel=0) Remediation: Plan migration to ML-KEM (FIPS 203) / ML-DSA (FIPS 204) / LMS under EO 14412 & CNSA 2.0."
+          },
+          "properties": {
+            "assetName": "RSA",
+            "assetRef": "crypto-191be89b-96bc-51fe-a749-bc16dc9e84eb",
+            "remediation": "Plan migration to ML-KEM (FIPS 203) / ML-DSA (FIPS 204) / LMS under EO 14412 & CNSA 2.0."
+          },
+          "ruleId": "EO14412-CNSA2-001"
+        },
+        {
+          "level": "warning",
+          "locations": [
+            {
+              "logicalLocations": [
+                {
+                  "kind": "function",
+                  "name": "PEM_write_bio_RSA_PUBKEY"
+                }
+              ],
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/bin/openssl"
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Quantum-vulnerable public-key algorithm (RSA) requires PQC migration inventory under RBI Q-SAFE / DST guidelines Remediation: Introduce crypto-agility and hybrid or pure PQC (ML-KEM-768 / ML-DSA-65)."
+          },
+          "properties": {
+            "assetName": "RSA",
+            "assetRef": "crypto-191be89b-96bc-51fe-a749-bc16dc9e84eb",
+            "remediation": "Introduce crypto-agility and hybrid or pure PQC (ML-KEM-768 / ML-DSA-65)."
+          },
+          "ruleId": "RBI-QSAFE-001"
+        },
+        {
+          "level": "error",
+          "locations": [
+            {
+              "logicalLocations": [
+                {
+                  "kind": "function",
+                  "name": "EVP_sha1"
+                }
+              ],
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/bin/openssl"
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Classically broken or prohibited algorithm/mode detected (SHA-1) Remediation: Replace with SHA-256/SHA-384, AES-256-GCM, ChaCha20-Poly1305, or NIST PQC."
+          },
+          "properties": {
+            "assetName": "SHA-1",
+            "assetRef": "crypto-396115dc-e655-5611-8438-af0690248e93",
+            "remediation": "Replace with SHA-256/SHA-384, AES-256-GCM, ChaCha20-Poly1305, or NIST PQC."
+          },
+          "ruleId": "CRYPTO-DEPRECATED-001"
+        },
+        {
+          "level": "error",
+          "locations": [
+            {
+              "logicalLocations": [
+                {
+                  "kind": "function",
+                  "name": "EVP_md5"
+                }
+              ],
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/bin/openssl"
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Classically broken or prohibited algorithm/mode detected (MD5) Remediation: Replace with SHA-256/SHA-384, AES-256-GCM, ChaCha20-Poly1305, or NIST PQC."
+          },
+          "properties": {
+            "assetName": "MD5",
+            "assetRef": "crypto-a67b7bef-a0d2-5be9-b345-4b8520219901",
+            "remediation": "Replace with SHA-256/SHA-384, AES-256-GCM, ChaCha20-Poly1305, or NIST PQC."
+          },
+          "ruleId": "CRYPTO-DEPRECATED-001"
+        },
+        {
+          "level": "error",
+          "locations": [
+            {
+              "logicalLocations": [
+                {
+                  "kind": "function",
+                  "name": "EVP_des_ede3_cbc"
+                }
+              ],
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/bin/openssl"
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Classically broken or prohibited algorithm/mode detected (Triple-DES (3DES)) Remediation: Replace with SHA-256/SHA-384, AES-256-GCM, ChaCha20-Poly1305, or NIST PQC."
+          },
+          "properties": {
+            "assetName": "Triple-DES (3DES)",
+            "assetRef": "crypto-9be6a008-8e96-5555-ab48-9fa5563c2701",
+            "remediation": "Replace with SHA-256/SHA-384, AES-256-GCM, ChaCha20-Poly1305, or NIST PQC."
+          },
+          "ruleId": "CRYPTO-DEPRECATED-001"
+        },
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/bin/openssl"
+                },
+                "region": {
+                  "byteOffset": 771609
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Insecure or deprecated cryptographic protocol detected: deprecated TLS/SSL protocol version (1.0) Remediation: Disable SSLv3/TLS 1.0/1.1/SSH-1 and weak RC4/3DES/DES/EXPORT/NULL/CBC-SHA1 suites; enforce TLS 1.3 or TLS 1.2 AEAD."
+          },
+          "properties": {
+            "assetName": "TLS 1.0",
+            "assetRef": "crypto-6242af48-cd06-5598-908c-e7972c5b0e16",
+            "remediation": "Disable SSLv3/TLS 1.0/1.1/SSH-1 and weak RC4/3DES/DES/EXPORT/NULL/CBC-SHA1 suites; enforce TLS 1.3 or TLS 1.2 AEAD."
+          },
+          "ruleId": "CRYPTO-DEPRECATED-001"
+        },
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/bin/openssl"
+                },
+                "region": {
+                  "byteOffset": 771626
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Insecure or deprecated cryptographic protocol detected: deprecated TLS/SSL protocol version (1.1) Remediation: Disable SSLv3/TLS 1.0/1.1/SSH-1 and weak RC4/3DES/DES/EXPORT/NULL/CBC-SHA1 suites; enforce TLS 1.3 or TLS 1.2 AEAD."
+          },
+          "properties": {
+            "assetName": "TLS 1.1",
+            "assetRef": "crypto-0b88cdb5-5146-5d04-9a0c-0bc19f2b472c",
+            "remediation": "Disable SSLv3/TLS 1.0/1.1/SSH-1 and weak RC4/3DES/DES/EXPORT/NULL/CBC-SHA1 suites; enforce TLS 1.3 or TLS 1.2 AEAD."
+          },
+          "ruleId": "CRYPTO-DEPRECATED-001"
+        },
+        {
+          "level": "error",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "/usr/bin/openssl"
+                },
+                "region": {
+                  "byteOffset": 773343
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Insecure or deprecated cryptographic protocol detected: deprecated TLS/SSL protocol version (ssl 3.0) Remediation: Disable SSLv3/TLS 1.0/1.1/SSH-1 and weak RC4/3DES/DES/EXPORT/NULL/CBC-SHA1 suites; enforce TLS 1.3 or TLS 1.2 AEAD."
+          },
+          "properties": {
+            "assetName": "SSL 3.0",
+            "assetRef": "crypto-fbe9ec8a-50be-5f3b-89cc-93d12c8f8d4d",
+            "remediation": "Disable SSLv3/TLS 1.0/1.1/SSH-1 and weak RC4/3DES/DES/EXPORT/NULL/CBC-SHA1 suites; enforce TLS 1.3 or TLS 1.2 AEAD."
+          },
+          "ruleId": "CRYPTO-DEPRECATED-001"
+        }
+      ],
+      "tool": {
+        "driver": {
+          "informationUri": "https://github.com/node451/CBOMX",
+          "name": "cbomx",
+          "rules": [
+            {
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "help": {
+                "text": "Plan migration to ML-KEM (FIPS 203) / ML-DSA (FIPS 204) / LMS under EO 14412 & CNSA 2.0."
+              },
+              "id": "EO14412-CNSA2-001",
+              "name": "EO14412-CNSA2-001",
+              "shortDescription": {
+                "text": "Shor-vulnerable classical asymmetric algorithm (RSA, nistQuantumSecurityLevel=0)"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "help": {
+                "text": "Introduce crypto-agility and hybrid or pure PQC (ML-KEM-768 / ML-DSA-65)."
+              },
+              "id": "RBI-QSAFE-001",
+              "name": "RBI-QSAFE-001",
+              "shortDescription": {
+                "text": "Quantum-vulnerable public-key algorithm (RSA) requires PQC migration inventory under RBI Q-SAFE / DST guidelines"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "help": {
+                "text": "Replace with SHA-256/SHA-384, AES-256-GCM, ChaCha20-Poly1305, or NIST PQC."
+              },
+              "id": "CRYPTO-DEPRECATED-001",
+              "name": "CRYPTO-DEPRECATED-001",
+              "shortDescription": {
+                "text": "Classically broken or prohibited algorithm/mode detected (SHA-1)"
+              }
+            }
+          ],
+          "version": "0.1.0"
+        }
+      }
+    }
+  ],
+  "version": "2.1.0"
+}

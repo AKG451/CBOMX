@@ -1,11 +1,11 @@
-name: Alpha feedback
-description: Share an installation or scan result from a CBOMx prerelease
-title: "[Alpha feedback] "
+name: Release feedback
+description: Share an installation or scan result from a CBOMx release
+title: "[Release feedback] "
 body:
   - type: markdown
     attributes:
       value: |
-        Try the [CBOMx alpha](https://github.com/AKG451/CBOMX/releases/tag/v0.1.0-alpha.1) on an artifact you ship or maintain. Reports of successful installs and scans are welcome.
+        Try the [latest CBOMx release](https://github.com/node451/CBOMX/releases) on an artifact you ship or maintain. Reports of successful installs and scans are welcome.
 
         Redact private paths, credentials, and nonpublic artifact details from your report.
   - type: input

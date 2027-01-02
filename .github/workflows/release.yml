@@ -218,6 +218,8 @@ jobs:
           mkdir unpack
           tar -xzf "dist/cbomx-$VERSION-$TARGET.tar.gz" -C unpack
           test "$(./unpack/cbomx --version)" = "cbomx $VERSION"
+          scan_help=$(./unpack/cbomx scan --help)
+          grep -Fq "Scan Options:" <<< "$scan_help"
           ./unpack/cbomx scan ./unpack/cbomx --strict --quiet -o self.cbom.json
           ./unpack/cbomx check self.cbom.json --strict --policy none
 
@@ -231,6 +233,10 @@ jobs:
           $version = .\unpack\cbomx.exe --version
           if ($LASTEXITCODE -ne 0 -or $version -ne "cbomx $env:VERSION") {
             throw "Unexpected packaged version: $version"
+          }
+          $scanHelp = .\unpack\cbomx.exe scan --help
+          if ($LASTEXITCODE -ne 0 -or -not ($scanHelp -match '^Scan Options:')) {
+            throw "Packaged scan help failed"
           }
           .\unpack\cbomx.exe scan .\unpack\cbomx.exe --strict --quiet -o self.cbom.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -322,6 +328,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          body: |
+            See the [changelog](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/CHANGELOG.md) for changes and verification notes. Verify your archive against `SHA256SUMS` before extracting it.
           prerelease: ${{ needs.metadata.outputs.prerelease }}
           fail_on_unmatched_files: true
           files: |
